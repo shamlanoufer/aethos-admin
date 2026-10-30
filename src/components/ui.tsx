@@ -240,6 +240,33 @@ export function Toggle({ label, on, onChange, hint }: { label: string; on: boole
   );
 }
 
+/** Pill on/off switch: the bare track is the button, so the caller owns the label row. `disabled` is for a control that has nothing it can legally do right now. */
+export function Switch({
+  on,
+  onClick,
+  title,
+  disabled,
+}: {
+  on: boolean;
+  onClick: () => void;
+  title?: string;
+  disabled?: boolean;
+}) {
+  return (
+    <button
+      onClick={onClick}
+      disabled={disabled}
+      aria-pressed={on}
+      title={title ?? (on ? 'Turn off' : 'Turn on')}
+      className={`relative w-9 h-5 rounded-full shrink-0 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+        on ? 'bg-[#094777]' : 'bg-slate-300'
+      }`}
+    >
+      <span className={`absolute top-0.5 w-4 h-4 rounded-full bg-white shadow transition-all ${on ? 'left-[18px]' : 'left-0.5'}`} />
+    </button>
+  );
+}
+
 /** Toggleable round filter chip with a count badge: `on` fills navy, and `tone='rose'` tints the off-state text red instead of slate. */
 export function FilterPill({
   label,

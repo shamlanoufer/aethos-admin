@@ -50,9 +50,9 @@ public/assets/brand/       Static files served from the public URL
 
 - **`Dashboard.tsx`** — the shell. Owns the sidebar, the top bar, the pinned breadcrumb bar,
   the toast, and the `activeNav` → screen switch.
-- **29 screen components** — one per sidebar destination, plus their sub-flows
+- **30 screen components** — one per sidebar destination, plus their sub-flows
   (`Products` → `ProductAdd` / `ProductEdit`, `Orders` → `OrderDetail`, and so on).
-- **14 `*Data.ts` modules** — the mock data layer: TypeScript types, seeded records,
+- **15 `*Data.ts` modules** — the mock data layer: TypeScript types, seeded records,
   and the formatters each domain needs.
 - **Shared pieces** — `ui.tsx` (buttons, pills, cards, modal and table primitives),
   `Crumbs.tsx` (the sticky breadcrumb), `PackageCard.tsx`, `ProductPicker.tsx`, `PkgThumb.tsx`.

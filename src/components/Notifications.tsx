@@ -6,6 +6,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpRight,
+  Ban,
   CheckCircle2,
   ChevronDown,
   ExternalLink,
@@ -46,10 +47,12 @@ import {
   STREAM_INTERVALS,
   TIERS,
   TRACKING_EVENTS,
+  ackLine,
   deliveryOf,
   initialInquiries,
   initialLogs,
   rel,
+  reSendable,
   slaLeft,
   stateOf,
   typeOf,
@@ -375,6 +378,14 @@ function LogDetailModal({ l, onClose, onRetry, showToast }: { l: DispatchLog; on
           </span>
         </div>
 
+        {/* A 5xx rejection is a fact about the address, so the operator is told before wasting an attempt. */}
+        {l.permanent && l.state !== 'delivered' && (
+          <p className="flex items-start gap-2 px-3.5 py-2.5 rounded-xl bg-rose-50 border border-rose-200/80 text-[11px] text-rose-700">
+            <Ban className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+            Hard bounce · the receiving server permanently rejects this address. A re-queue is attempted and rejected again, after which the queue halts.
+          </p>
+        )}
+
         <div className={`${T.card} divide-y divide-slate-100 text-[11px]`}>
           {(
             [
@@ -409,9 +420,13 @@ function LogDetailModal({ l, onClose, onRetry, showToast }: { l: DispatchLog; on
           <pre className="mt-2 p-3 rounded-xl bg-slate-900 text-slate-100 text-[10.5px] leading-relaxed overflow-x-auto font-mono">{l.payload}</pre>
         </section>
       </div>
-      <ModalFoot note="Payload is shown as the gateway received it.">
+      <ModalFoot note={l.state === 'retrying' ? 'An attempt is in flight — the gateway answers on the next beat.' : 'Payload is shown as the gateway received it.'}>
         <CancelButton onClick={onClose} label="Close" />
-        <button onClick={onRetry} disabled={l.state === 'delivered'} className={`${T.outlineBtn} disabled:opacity-40 disabled:cursor-not-allowed`}>
+        <button
+          onClick={onRetry}
+          disabled={!reSendable(l)}
+          className={`${T.outlineBtn} disabled:opacity-40 disabled:cursor-not-allowed disabled:text-slate-400 disabled:border-slate-200 hover:disabled:bg-white`}
+        >
           <RefreshCw className="w-3.5 h-3.5" />
           Retry now
         </button>
@@ -420,10 +435,17 @@ function LogDetailModal({ l, onClose, onRetry, showToast }: { l: DispatchLog; on
   );
 }
 
-/** Bulk retry confirmation, listing exactly which transmissions are about to be re-queued. */
+/** Bulk retry confirmation, listing exactly which transmissions are about to be re-queued and which cannot recover. */
 function RetryAllModal({ failed, onClose, onConfirm }: { failed: DispatchLog[]; onClose: () => void; onConfirm: () => void }) {
+  const halted = failed.filter((l) => l.permanent).length;
   return (
     <Modal title="Retry all failed transmissions" sub={`${failed.length} halted queues will be released back to their gateways`} onClose={onClose} width="max-w-lg">
+      {halted > 0 && (
+        <p className="flex items-start gap-2 mb-3 px-3.5 py-2.5 rounded-xl bg-rose-50 border border-rose-200/80 text-[11px] text-rose-700">
+          <Ban className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+          {halted} of these {failed.length} are 5xx hard bounces. The gateway will reject them again and re-halt the queue.
+        </p>
+      )}
       <ul className="space-y-2 text-[11px]">
         {failed.map((l) => (
           <li key={l.id} className="flex items-start justify-between gap-3 p-3 rounded-xl bg-slate-50 border border-slate-200/80">
@@ -431,11 +453,14 @@ function RetryAllModal({ failed, onClose, onConfirm }: { failed: DispatchLog[]; 
               <b className="block text-slate-800">{l.event}</b>
               <span className="text-slate-500">{l.recipient}</span>
             </span>
-            <span className="text-rose-600 font-semibold text-right shrink-0">{l.diagnostic.split(':')[0]}</span>
+            <span className="text-right shrink-0">
+              <span className="block text-rose-600 font-semibold">{l.diagnostic.split(':')[0]}</span>
+              {l.permanent && <span className="block text-[10px] font-bold text-rose-500 uppercase tracking-wider mt-0.5">Hard bounce</span>}
+            </span>
           </li>
         ))}
       </ul>
-      <ModalFoot note="Each retry is logged as a fresh attempt.">
+      <ModalFoot note="Each retry spends one attempt from the row's budget and is logged in its timeline.">
         <CancelButton onClick={onClose} />
         <button onClick={onConfirm} className={T.solidBtn}>
           <RefreshCw className="w-3.5 h-3.5" />
@@ -599,8 +624,10 @@ export default function Notifications({ showToast, onOpenOrder, onOpenUsers, onO
   };
 
   // ------------------------------------------------------------------ stream socket
-  // The socket is mocked in two ways per tick: a queued retry finally clears, and a fresh transmission lands.
-  // Live rows are capped so a tab left open for an hour cannot grow the log without bound.
+  // Each beat is one event from the gateway, not a bulk rewrite: it answers the oldest transmission sitting in
+  // backoff, then lands a fresh emission. A hard-bounced address answers with the same 5xx it failed with, so
+  // an address the receiver rejects can never be shown as delivered. Live rows are capped so a tab left open
+  // for an hour cannot grow the log without bound.
   const interval = STREAM_INTERVALS.find((s) => s.key === stream)?.ms ?? 0;
   const tickRef = useRef(0);
   const LIVE_CAP = 6;
@@ -610,12 +637,32 @@ export default function Notifications({ showToast, onOpenOrder, onOpenUsers, onO
       tickRef.current += 1;
       const n = tickRef.current;
       setLogs((prev) => {
-        // 1. Any transmission sitting in backoff is delivered by the next socket beat.
-        const advanced = prev.map((l) =>
-          l.state === 'retrying'
-            ? { ...l, state: 'delivered' as const, retries: l.retries, slaNote: `Latency: ${70 + ((n * 41) % 220)}ms`, diagnostic: 'SMTP 250 2.0.0 OK Sent' }
-            : l,
-        );
+        let answered = false;
+        const advanced = prev.map((l) => {
+          if (answered || l.state !== 'retrying') return l;
+          answered = true;
+          // The attempt the gateway is now replying to: an operator re-queue already spent it at click time.
+          const attempt = Math.min(l.pending ? l.retries : l.retries + 1, l.maxRetries);
+          if (l.permanent) {
+            return {
+              ...l,
+              state: 'failed' as const,
+              pending: false,
+              retries: l.maxRetries,
+              slaNote: 'Queue Halted · address permanently rejected',
+              attempts: [...l.attempts, { at: 'just now', outcome: `${l.diagnostic.split(' ')[1]} on redelivery · hard bounce`, ok: false }],
+            };
+          }
+          const latency = 70 + ((n * 41) % 220);
+          return {
+            ...l,
+            state: 'delivered' as const,
+            pending: false,
+            slaNote: `Latency: ${latency}ms · recovered on attempt ${attempt}`,
+            diagnostic: ackLine(l.channel),
+            attempts: [...l.attempts, { at: 'just now', outcome: `Accepted by gateway in ${latency}ms`, ok: true }],
+          };
+        });
         const liveCount = advanced.filter((l) => l.id.startsWith('log-live-')).length;
         if (liveCount >= LIVE_CAP) return advanced;
         return [
@@ -696,32 +743,49 @@ export default function Notifications({ showToast, onOpenOrder, onOpenUsers, onO
     showToast(composerMode === 'reply' ? `Reply sent to ${selected.email} · ticket set to pending customer reply.` : 'Internal note saved to the ticket.');
   };
 
+  // ------------------------------------------------------------------ retry queue
+  /**
+   * An operator re-queue spends one attempt from the budget immediately and marks the row pending, so the next
+   * socket beat answers it. The gateway line is left untouched - while redelivery is in flight the last known
+   * response is still the truth - and a hard-bounced address is answered with the same rejection.
+   */
+  const requeue = (l: DispatchLog, kind: 'Operator' | 'Bulk'): DispatchLog => {
+    const attempt = Math.min(l.retries + 1, l.maxRetries);
+    return {
+      ...l,
+      state: 'retrying',
+      pending: true,
+      retries: attempt,
+      slaNote: `${kind} re-queue · attempt ${attempt} of ${l.maxRetries}`,
+      attempts: [...l.attempts, { at: 'just now', outcome: `${kind} re-queue · awaiting gateway`, ok: false }],
+    };
+  };
+
   const retry = (l: DispatchLog) => {
-    setLogs((prev) =>
-      prev.map((x) =>
-        x.id === l.id
-          ? { ...x, state: 'retrying', retries: 1, slaNote: 'Auto-retry in 300s', diagnostic: 'Re-queued by operator · awaiting gateway' }
-          : x,
-      ),
+    setLogs((prev) => prev.map((x) => (x.id === l.id ? requeue(x, 'Operator') : x)));
+    showToast(
+      l.permanent
+        ? `${l.event} re-queued · ${l.recipient} is a hard-bounce address, so redelivery will be rejected again.`
+        : `${l.event} re-queued to ${CHANNELS[l.channel].label} · attempt ${Math.min(l.retries + 1, l.maxRetries)} of ${l.maxRetries}.`,
     );
-    showToast(`${l.event} re-queued to ${CHANNELS[l.channel].label} · first backoff in 300s.`);
     setDetail(null);
   };
 
   const confirmRetryAll = () => {
-    const n = failed.length;
-    setLogs((prev) =>
-      prev.map((x) =>
-        x.state === 'failed'
-          ? { ...x, state: 'retrying', retries: 1, slaNote: 'Auto-retry in 300s', diagnostic: 'Re-queued by operator · awaiting gateway' }
-          : x,
-      ),
+    const halted = failed.filter((l) => l.permanent).length;
+    setLogs((prev) => prev.map((x) => (x.state === 'failed' ? requeue(x, 'Bulk') : x)));
+    showToast(
+      halted > 0
+        ? `${failed.length} halted transmissions re-queued · ${halted} are hard bounces and will fail again.`
+        : `${failed.length} halted transmissions re-queued · awaiting gateway verdicts.`,
     );
-    showToast(`${n} halted transmissions re-queued · backoff window 300s.`);
     setRetryAllOpen(false);
   };
 
   // ------------------------------------------------------------------ render
+  // The inspect dialog re-reads the row from state, so its retry timeline grows on each socket beat instead of
+  // freezing at the moment the operator opened it.
+  const detailLive = detail === null ? null : logs.find((x) => x.id === detail.id) ?? detail;
   const showInquiries = tab === 'all' || tab === 'inquiries';
   const showLogs = tab !== 'inquiries';
 
@@ -832,7 +896,7 @@ export default function Notifications({ showToast, onOpenOrder, onOpenUsers, onO
                 </Select>
               </div>
 
-              <div className="space-y-3 max-h-[620px] overflow-y-auto pr-1">
+              <div className="space-y-3 max-h-[min(620px,calc(100dvh-7rem))] overflow-y-auto pr-1">
                 {shownInquiries.length === 0 ? (
                   <div className={`${T.pad} text-center py-12`}>
                     <p className="text-xs font-semibold text-slate-600">No inquiries match these filters.</p>
@@ -865,7 +929,7 @@ export default function Notifications({ showToast, onOpenOrder, onOpenUsers, onO
             {/* Right column: the selected ticket, pinned beside the scrolling queue with its own internal scroll. */}
             {selected && (
               <aside className="w-full lg:w-[380px] lg:shrink-0 lg:sticky lg:top-24">
-                <div className={`${T.card} flex flex-col max-h-[720px]`}>
+                <div className={`${T.card} flex flex-col max-h-[min(720px,calc(100dvh-7rem))]`}>
                   <div className="shrink-0 px-4 pt-3.5 pb-3 border-b border-slate-100">
                     <div className="flex items-start justify-between gap-2">
                       <span className="flex items-center gap-2">
@@ -1052,7 +1116,9 @@ export default function Notifications({ showToast, onOpenOrder, onOpenUsers, onO
                           </td>
                           <td className={T.td}>
                             <p className={`text-[11px] font-bold ${l.state === 'failed' ? 'text-rose-600' : 'text-slate-700'}`}>
-                              {l.state === 'failed' ? `${l.retries}/${l.maxRetries} Max Exceeded` : `${l.retries} retries`}
+                              {l.state === 'failed'
+                                ? `${l.retries}/${l.maxRetries} Max Exceeded`
+                                : `${l.retries} ${l.retries === 1 ? 'retry' : 'retries'}`}
                             </p>
                             <p className="text-[10px] text-slate-400 mt-0.5">{l.slaNote}</p>
                           </td>
@@ -1078,9 +1144,17 @@ export default function Notifications({ showToast, onOpenOrder, onOpenUsers, onO
                               </button>
                               <button
                                 onClick={() => retry(l)}
-                                disabled={l.state === 'delivered'}
-                                className={T.ghostBtn}
-                                title={l.state === 'delivered' ? 'Already delivered' : 'Re-queue this transmission'}
+                                disabled={!reSendable(l)}
+                                className={`${T.ghostBtn} disabled:opacity-40 disabled:cursor-not-allowed disabled:text-slate-400`}
+                                title={
+                                  l.state === 'delivered'
+                                    ? 'Already delivered — nothing to resend'
+                                    : l.state === 'retrying'
+                                    ? 'An attempt is already in flight'
+                                    : l.permanent
+                                    ? 'Re-queue anyway — the receiver permanently rejects this address'
+                                    : 'Re-queue this transmission'
+                                }
                               >
                                 <Zap className="w-3 h-3" />
                                 Retry
@@ -1133,7 +1207,7 @@ export default function Notifications({ showToast, onOpenOrder, onOpenUsers, onO
       {resolving && <ResolveModal q={resolving} onClose={() => setResolving(null)} onConfirm={confirmResolve} />}
       {escalating && <EscalateModal q={escalating} assignee={escalating.assignee ?? 'Marcus G.'} onClose={() => setEscalating(null)} onConfirm={confirmEscalate} />}
       {forwarding && <ForwardModal q={forwarding} onClose={() => setForwarding(null)} onConfirm={confirmForward} />}
-      {detail && <LogDetailModal l={detail} onClose={() => setDetail(null)} onRetry={() => retry(detail)} showToast={showToast} />}
+      {detailLive && <LogDetailModal l={detailLive} onClose={() => setDetail(null)} onRetry={() => retry(detailLive)} showToast={showToast} />}
       {retryAllOpen && <RetryAllModal failed={failed} onClose={() => setRetryAllOpen(false)} onConfirm={confirmRetryAll} />}
       {skuOpen && (
         <SkuModal

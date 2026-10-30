@@ -345,6 +345,10 @@ export const DELIVERY_STATES: { key: DeliveryKey; label: (l: DispatchLog) => str
 
 export const deliveryOf = (key: DeliveryKey) => DELIVERY_STATES.find((s) => s.key === key) ?? DELIVERY_STATES[0];
 
+/** The success line a gateway prints when it accepts a transmission - used when a retry finally clears. */
+export const ackLine = (channel: ChannelKey): string =>
+  channel === 'webhook' ? 'HTTP 200 OK (Ack)' : channel === 'sms' ? 'Carrier 20000: Message queued' : 'SMTP 250 2.0.0 OK Sent';
+
 /** One hop in a transmission's retry timeline. */
 export interface Attempt {
   at: string;
@@ -373,6 +377,10 @@ export interface DispatchLog {
   diagnosticNote?: string;
   /** True for the batch broadcast row, whose status reads "Delivered (100%)". */
   batch?: boolean;
+  /** Hard bounce (5xx): the receiver permanently rejects this address, so no retry can ever deliver it. */
+  permanent?: boolean;
+  /** True while an operator-forced re-queue is waiting for the gateway's verdict on the next socket beat. */
+  pending?: boolean;
   /** Message-id shown in the detail modal and copied by the copy button. */
   msgId: string;
   gateway: string;
@@ -380,6 +388,9 @@ export interface DispatchLog {
   payload: string;
   attempts: Attempt[];
 }
+
+/** Whether an operator may re-queue a row: delivered needs nothing, retrying already has an attempt in flight. */
+export const reSendable = (l: DispatchLog): boolean => l.state === 'failed' || l.state === 'queued';
 
 /** The five transmissions drawn in the mock, transcribed exactly. */
 const MOCK_LOGS: DispatchLog[] = [
@@ -414,6 +425,7 @@ const MOCK_LOGS: DispatchLog[] = [
     slaNote: 'Queue Halted',
     diagnostic: 'SMTP 550 5.1.1: User unknown in relay recipient table',
     diagnosticNote: 'MX Host: mail.estate-arch.nl',
+    permanent: true,
     msgId: 'pm-88b2e1f4',
     gateway: 'Postmark · relay 2',
     subject: 'Your payment could not be completed',
@@ -500,6 +512,17 @@ const EVENT_POOL = [
 ];
 
 /**
+ * Route captions per channel. Drawn from the channel's own pool so a row can never claim to be an SMTP
+ * delivery routed through a Twilio circuit - the gateway and the route line have to tell the same story.
+ */
+const ROUTE_POOL: Record<ChannelKey, string[]> = {
+  smtp: ['Transactional', 'Postmark Gateway'],
+  sms: ['Twilio Route 1', 'Twilio Route 2'],
+  webhook: ['Ops Hub Priority', 'Ops Hub Reconcile'],
+  broadcast: ['Batch #48', 'Bulk pool'],
+};
+
+/**
  * The full log for the current window. The mock's footer counts 4,820 transmissions over 24h; this table
  * carries the 29 most recent so paging, filtering and the retry queue all have real rows to work on.
  */
@@ -512,14 +535,21 @@ export const initialLogs = (): DispatchLog[] => [
     const state: DeliveryKey = forcedFail
       ? 'failed'
       : pick<DeliveryKey>(['delivered', 'delivered', 'delivered', 'retrying', 'queued', 'delivered'], n + i);
+    // One generated failure is a 5xx hard bounce and the other a 4xx receiver reset, so the retry queue can
+    // show both verdicts: a halted address that fails again, and a transient error that clears on redelivery.
+    const permanent = forcedFail && i === 4;
+    const failLine = permanent
+      ? pick(['SMTP 550 5.7.1: Relay access denied', 'SMTP 552 5.2.2: Mailbox full'], n)
+      : 'SMTP 421 4.3.0: Connection reset by receiver';
     const channel = pick<ChannelKey>(['smtp', 'sms', 'webhook', 'broadcast'], n);
+    const route = pick(ROUTE_POOL[channel], n);
     const event = pick(EVENT_POOL, n + i);
     const retries = state === 'failed' ? 3 : state === 'retrying' ? 1 + (n % 2) : 0;
     return {
       id: `log-gen-${i}`,
       event,
       channel,
-      route: pick(['Transactional', 'Postmark Gateway', 'Twilio Route 1', 'Ops Hub Priority', 'Batch #48', 'Bulk pool'], n),
+      route,
       recipient:
         channel === 'sms'
           ? `+${1 + (n % 40)} (${200 + (n % 700)}) 555-0${100 + (n % 899)}`
@@ -539,6 +569,7 @@ export const initialLogs = (): DispatchLog[] => [
       state,
       retries,
       maxRetries: 3,
+      permanent: forcedFail ? permanent : undefined,
       slaNote:
         state === 'failed'
           ? 'Queue Halted'
@@ -549,7 +580,7 @@ export const initialLogs = (): DispatchLog[] => [
           : `Latency: ${40 + (n % 400)}ms`,
       diagnostic:
         state === 'failed'
-          ? pick(['SMTP 550 5.7.1: Relay access denied', 'SMTP 552 5.2.2: Mailbox full'], n)
+          ? failLine
           : state === 'retrying'
           ? 'SMTP 451 4.3.0: Temporary server failure'
           : state === 'queued'
@@ -560,7 +591,14 @@ export const initialLogs = (): DispatchLog[] => [
       diagnosticNote: state === 'failed' ? `MX Host: mail.${pick(['studio.it', 'lagos.ng', 'group.de'], n)}` : undefined,
       batch: channel === 'broadcast',
       msgId: `${channel.slice(0, 2)}-${n % 999999}`,
-      gateway: channel === 'sms' ? 'Twilio · route 1' : channel === 'webhook' ? 'Ops Hub · eu-west-1' : 'Postmark · relay 1',
+      gateway:
+        channel === 'sms'
+          ? `Twilio · ${route.endsWith('2') ? 'route 2' : 'route 1'}`
+          : channel === 'webhook'
+          ? 'Ops Hub · eu-west-1'
+          : channel === 'broadcast'
+          ? 'Postmark · bulk pool'
+          : `Postmark · relay ${route === 'Transactional' ? 2 : 1}`,
       subject: event,
       payload: `{"event":"${event}","channel":"${channel}","segment":"${pick(['vip', 'waitlist', 'all', 'wholesale'], n)}"}`,
       attempts:
@@ -568,7 +606,7 @@ export const initialLogs = (): DispatchLog[] => [
           ? [{ at: '09:00', outcome: 'Accepted by gateway', ok: true }]
           : Array.from({ length: retries + 1 }, (_, a) => ({
               at: `${8 + a}:${10 + a * 7}`,
-              outcome: a === retries && state === 'failed' ? 'Hard bounce · queue halted' : 'Temporary failure · backing off',
+              outcome: a === retries && state === 'failed' ? (permanent ? 'Hard bounce · queue halted' : 'Receiver reset · attempt budget spent') : 'Temporary failure · backing off',
               ok: false,
             })),
     } satisfies DispatchLog;

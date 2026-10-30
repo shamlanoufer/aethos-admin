@@ -21,6 +21,8 @@ import Shipping from './Shipping';
 import Banners from './Banners';
 import Roles from './Roles';
 import Notifications from './Notifications';
+// Local alias: the default export is the Settings screen, and `Settings` is already taken by the sidebar icon.
+import SettingsScreen from './Settings';
 import { CrumbsBar, CrumbsProvider } from './Crumbs';
 import { T } from './ui';
 import {
@@ -67,7 +69,7 @@ interface DashboardProps {
 }
 
 // Sidebar entries that render a dedicated page instead of a toast/overlay.
-const PAGED_NAV: string[] = ['Dashboard', 'Categories', 'Collections', 'Inventory', 'Orders', 'Transactions', 'Refunds', 'Abandoned Carts', 'Users', 'Coupons', 'Packages', 'Loyalty', 'Reviews', 'Shipping', 'Banners', 'Notifications', 'Profile'];
+const PAGED_NAV: string[] = ['Dashboard', 'Categories', 'Collections', 'Inventory', 'Orders', 'Transactions', 'Refunds', 'Abandoned Carts', 'Users', 'Coupons', 'Packages', 'Loyalty', 'Reviews', 'Shipping', 'Banners', 'Notifications', 'Settings', 'Profile'];
 
 /** App shell: sidebar + sticky header + the routed screen for the selected nav item. */
 export default function Dashboard({ onSignOut, initialNav }: DashboardProps) {
@@ -594,13 +596,12 @@ export default function Dashboard({ onSignOut, initialNav }: DashboardProps) {
                         <button
                           key={item.name}
                           onClick={() => {
-                            // Routing side effects: Settings aliases Profile; names absent from PAGED_NAV only toast instead of navigating.
+                            // Routing side effects: names absent from PAGED_NAV only toast instead of navigating.
                             setActiveNav(item.name);
                             setMobileMenuOpen(false);
                             if (item.name === 'Products') {
                               showToast('Opened Products Catalog.');
                             }
-                            else if (item.name === 'Settings') setActiveNav('Profile');
                             else if (item.name === 'Reports') {
                               showToast('Opened Reports & Analytics.');
                             }
@@ -690,12 +691,7 @@ export default function Dashboard({ onSignOut, initialNav }: DashboardProps) {
                   <>
                     <span>System</span>
                     <span>›</span>
-                    <button
-                      onClick={() => setActiveNav('Profile')}
-                      className="text-slate-600 font-semibold hover:underline cursor-pointer"
-                    >
-                      Settings
-                    </button>
+                    <span className="text-slate-600 font-semibold">{activeNav}</span>
                   </>
                 ) : activeNav === 'Products' ? (
                   <>
@@ -715,7 +711,7 @@ export default function Dashboard({ onSignOut, initialNav }: DashboardProps) {
                 )}
               </div>
               <h1 className="text-lg sm:text-xl font-bold text-slate-900 tracking-tight leading-none mt-0.5">
-                {activeNav === 'Profile' || activeNav === 'Settings' ? 'Profile' : activeNav}
+                {activeNav}
               </h1>
             </div>
           </div>
@@ -912,7 +908,13 @@ export default function Dashboard({ onSignOut, initialNav }: DashboardProps) {
         <main className="flex-1 p-4 sm:p-8 max-w-[1400px] w-full mx-auto space-y-6">
           {/* ------------------------------------------------------------------ screen routing switch (activeNav -> child component) */}
           {/* Each screen gets showToast plus, where relevant, callbacks that move activeNav or hand over an order id. */}
-          {activeNav === 'Profile' || activeNav === 'Settings' ? (
+          {activeNav === 'Settings' ? (
+            <SettingsScreen
+              showToast={showToast}
+              // Pending configuration groups hand control back to the screen that owns their data today.
+              onGo={(nav) => setActiveNav(nav)}
+            />
+          ) : activeNav === 'Profile' ? (
             <Profile
               currentAvatar={currentAvatar}
               onAvatarChange={handleAvatarChange}
