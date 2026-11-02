@@ -106,7 +106,8 @@ interface Draft {
   access: string;
 }
 
-const emptyDraft: Draft = { alias: '', cidr: '', region: GEO_REGIONS[0].code, access: ACCESS_LEVELS[0] };
+// A new block starts at the lowest ceiling the edge offers; raising it is a deliberate act, not a default.
+const emptyDraft: Draft = { alias: '', cidr: '', region: GEO_REGIONS[0].pop, access: 'Read-Only Health Check' };
 
 function CidrModal({
   rule,
@@ -126,6 +127,15 @@ function CidrModal({
     ? 'Give the block an alias; an unnamed edge rule cannot be reviewed later.'
     : validateCidr(d.cidr, cidrs.filter((r) => r.id !== rule?.id));
   const unchanged = !!rule && d.alias === rule.alias && d.cidr === rule.cidr && d.region === rule.region && d.access === rule.access;
+  // Save is disabled while the draft is at fault, so a click can never surface the reason: reveal the fault as
+  // soon as the operator has typed anything into either required field.
+  const engaged = touched || !!d.alias.trim() || !!d.cidr.trim();
+  // A seeded rule can carry a scope no geo-fence country covers (the internal VPC). Keeping it listed stops
+  // an edit of any other field from silently re-scoping the block to Colombo.
+  const regionOptions = [
+    ...GEO_REGIONS.map((g) => ({ value: g.pop, label: g.label })),
+    ...(GEO_REGIONS.some((g) => g.pop === d.region) ? [] : [{ value: d.region, label: `${d.region} (recorded scope)` }]),
+  ];
 
   return (
     <Modal
@@ -158,7 +168,7 @@ function CidrModal({
             <GreySelect
               value={d.region}
               onChange={(v) => setD({ ...d, region: v })}
-              options={GEO_REGIONS.map((g) => ({ value: g.code, label: g.label }))}
+              options={regionOptions}
               title="Origin of this range"
             />
           </Field>
@@ -172,7 +182,7 @@ function CidrModal({
           </Field>
         </div>
 
-        {touched && fault && (
+        {engaged && fault && (
           <p className="flex items-start gap-2 text-[11.5px] text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2.5 leading-snug">
             <TriangleAlert className="w-4 h-4 shrink-0 mt-px" />
             {fault}
@@ -335,7 +345,10 @@ export default function SecurityPanel(p: SecurityPanelProps) {
                 sub="Enforce for all staff & operational admin accounts across all stores."
                 on={sec.mandatoryMfa}
                 onClick={() => {
-                  patch({ mandatoryMfa: !sec.mandatoryMfa, fido2Only: sec.mandatoryMfa ? sec.fido2Only : false });
+                  // Dropping the parent rule has to drop the child rule with it, or the tile would claim a
+                  // hardware-only mandate the edge is no longer enforcing.
+                  const next = !sec.mandatoryMfa;
+                  patch(next ? { mandatoryMfa: next } : { mandatoryMfa: next, fido2Only: false });
                 }}
               />
               {/* Hardware-only is a stricter subset of mandatory, so it cannot survive on its own. */}
@@ -346,15 +359,25 @@ export default function SecurityPanel(p: SecurityPanelProps) {
                 disabled={!sec.mandatoryMfa}
                 onClick={() => patch({ fido2Only: !sec.fido2Only })}
               />
+              {/* With the channel closed the fallback cannot deliver, so the tile reports the effective state and refuses clicks. */}
               <CheckTile
                 title="SMS Fallback Control"
                 sub={smsOn ? 'Disable carrier SMS 2FA fallback to protect against SIM-swap vectors.' : 'Already closed upstream: the SMS gateway itself is switched off.'}
-                on={sec.smsFallbackOff}
+                on={smsOn ? sec.smsFallbackOff : true}
+                disabled={!smsOn}
+                disabledHint="The SMS module flag is off, so no carrier fallback exists to switch."
                 onClick={() => patch({ smsFallbackOff: !sec.smsFallbackOff })}
               />
             </div>
-            {sec.mandatoryMfa && !sec.fido2Only && (
-              <p className={HINT}>Software factors are still accepted for Super Admins while FIDO2-only is off.</p>
+            {/* One caption always speaks to the MFA block's real posture, so the tiles are never left to imply it. */}
+            {sec.mandatoryMfa ? (
+              !sec.fido2Only && (
+                <p className={HINT}>Software factors are still accepted for Super Admins while FIDO2-only is off.</p>
+              )
+            ) : (
+              <p className="block text-[11px] text-rose-600 font-bold mt-2 leading-relaxed">
+                Second factor is not enforced: staff and Super Admins alike sign in with a password alone.
+              </p>
             )}
           </div>
 
@@ -607,9 +630,23 @@ export default function SecurityPanel(p: SecurityPanelProps) {
                 <TileKV label="Lockout Duration" value={`${sec.lockoutMinutes} Minutes`} />
                 <TileKV label="Bot Challenge" value={`Turnstile @ ${sec.botChallenge}`} />
               </div>
-              <p className="flex items-start gap-1.5 text-[10.5px] text-slate-500 mt-3 leading-relaxed">
-                <ShieldCheck className="w-3.5 h-3.5 shrink-0 mt-px" />
-                Super Admin override available — only from a listed primary range.
+              {/* Withdrawing the last primary range really does strand the override, so the caption follows the list. */}
+              <p
+                className={`flex items-start gap-1.5 text-[10.5px] mt-3 leading-relaxed ${
+                  cidrs.some((c) => c.status === 'primary') ? 'text-slate-500' : 'text-rose-700 font-bold'
+                }`}
+              >
+                {cidrs.some((c) => c.status === 'primary') ? (
+                  <>
+                    <ShieldCheck className="w-3.5 h-3.5 shrink-0 mt-px" />
+                    Super Admin override available — only from a listed primary range.
+                  </>
+                ) : (
+                  <>
+                    <TriangleAlert className="w-3.5 h-3.5 shrink-0 mt-px" />
+                    No listed range is marked primary, so the Super Admin override has nowhere to terminate from.
+                  </>
+                )}
               </p>
               <button onClick={() => onGo('roles')} title="Clearance tiers live on the Roles & Permissions screen" className="text-[11px] font-bold text-[#094777] hover:underline cursor-pointer mt-2">
                 Manage clearance tiers

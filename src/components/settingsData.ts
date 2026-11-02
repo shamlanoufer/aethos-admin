@@ -256,20 +256,50 @@ const matchesFilter = (e: AuditEvent, f: LedgerFilter): boolean =>
   (!f.q || [e.action, e.operator, e.origin, e.scope, e.ref, e.detail].some((x) => x.toLowerCase().includes(f.q.toLowerCase())));
 
 /**
+ * Which pool entries a generated record draws from are pure functions of its index, so a filter can decide
+ * eligibility without building the record. That is what lets one scan cover the whole retained vault on every
+ * poll instead of only what is on screen.
+ */
+const synthPasses = (i: number, f: LedgerFilter): boolean => {
+  const action = pick(SYNTH_ACTIONS, i * 5 + 1);
+  return (
+    (f.category === 'all' || action[1] === f.category) &&
+    (f.severity === 'all' || action[3] === f.severity) &&
+    (f.operator === 'all' || pick(SYNTH_OPERATORS, i * 7 + 3)[0] === f.operator)
+  );
+};
+
+/**
  * Walk the whole vault for one page of matches without materialising 14,892 records: the generator is cheap and
  * deterministic, so a filter really does scan every retained record rather than only what is on screen.
  */
 export const matchLedger = (live: AuditEvent[], f: LedgerFilter, page: number, size: number) => {
   const rows: AuditEvent[] = [];
-  const total = AUDIT_RECORD_TOTAL + live.length;
+  // The seeded window is already inside the vault's retained count, so only this session's writes are extra records.
+  const total = AUDIT_RECORD_TOTAL + Math.max(0, live.length - SECURITY_EVENTS.length);
+  const wantFrom = (page - 1) * size;
   let matched = 0;
-  for (let i = 0; i < total; i++) {
-    const e = i < live.length ? live[i] : i - live.length < LEDGER_SEED.length ? LEDGER_SEED[i - live.length] : synthEvent(i - live.length - LEDGER_SEED.length);
-    if (!matchesFilter(e, f)) continue;
+  const take = (e: AuditEvent) => {
     matched++;
-    if (matched > (page - 1) * size && rows.length < size) rows.push(e);
-    if (matched > page * size) break;
+    if (matched > wantFrom && rows.length < size) rows.push(e);
+  };
+  live.forEach((e) => {
+    if (matchesFilter(e, f)) take(e);
+  });
+  LEDGER_SEED.forEach((e) => {
+    if (matchesFilter(e, f)) take(e);
+  });
+  for (let k = 0; k < total - live.length - LEDGER_SEED.length; k++) {
+    if (!synthPasses(k, f)) continue;
+    // A record only pays for an object when it falls inside the page being asked for; every other match is counted.
+    if (matched < wantFrom || matched >= wantFrom + size) {
+      matched++;
+      continue;
+    }
+    take(synthEvent(k));
   }
+  // Every retained record is counted, not just the ones up to the visible page, so the footer total and the
+  // page strip describe the whole filtered vault.
   return { rows, matched, pages: Math.max(1, Math.ceil(matched / size)) };
 };
 
@@ -651,7 +681,9 @@ export const initialSmtp = (): SmtpConfig => ({
   provider: 'postmark',
   host: 'smtp.postmarkapp.com',
   port: '587',
-  security: 'SSL / TLS',
+  // 587 is the submission port and speaks STARTTLS; pairing it with implicit TLS is what the handshake refuses,
+  // so the console has to ship on the combination its own relay answers.
+  security: 'STARTTLS',
   user: 'pm_live_948201aethos_adm',
   pass: 'pm_sec_9941aethos_vault_token_live',
   fromName: 'Aéthos Concierge',
@@ -707,6 +739,8 @@ export interface Credential {
   value: string;
   secret?: boolean;
   aside?: string;
+  /** Caption under the field, saying what the operator may and may not do with this value. */
+  hint?: string;
 }
 
 /** A processor rail wired into checkout. */
@@ -728,7 +762,7 @@ export const initialRails = (): Rail[] => [
   {
     id: 'stripe', name: 'Stripe Connect', blurb: 'Cross-border multi-currency card clearing & express checkouts', enabled: true,
     credentials: [
-      { key: 'pk', label: 'Publishable Key', value: 'pk_live_51MZ094820AethosCorporateGlobalVault99824', aside: 'Client SDK safe' },
+      { key: 'pk', label: 'Publishable Key', value: 'pk_live_51MZ094820AethosCorporateGlobalVault99824', aside: 'Client SDK safe', hint: 'Public by design · embedding it in the storefront checkout is what it is for.' },
       { key: 'sk', label: 'Secret Key', value: 'sk_live_9841887201aethos_super_priv_001928', secret: true },
       { key: 'wh', label: 'Webhook Endpoint Secret', value: 'whsec_8492019aethos_endpoint_prod_event', secret: true },
     ],
@@ -739,12 +773,12 @@ export const initialRails = (): Rail[] => [
   {
     id: 'payhere', name: 'PayHere Gateway', blurb: 'Sri Lanka Central Bank registered merchant acquiring channel', enabled: true,
     credentials: [
-      { key: 'mid', label: 'Merchant ID', value: '1218492', aside: 'MID verified' },
+      { key: 'mid', label: 'Merchant ID', value: '1218492', aside: 'MID verified', hint: 'The acquiring identity registered with the Central Bank; it identifies the merchant and is not a secret.' },
       { key: 'secret', label: 'Merchant Secret', value: '48A92801FBA98200CDA41', secret: true },
     ],
     methods: ['Visa', 'Mastercard', 'AMEX'],
     currencies: ['LKR'],
-    route: { title: 'Automated Currency Settlement Route', text: 'LKR transactions routed directly to Commercial Bank Account (****4819).' },
+    route: { title: 'Automated Currency Settlement Route', text: 'routed directly to Commercial Bank Account (****4819).' },
     footer: { text: 'LankaPay IPG Direct Connect Enabled', chip: 'v2.4.1' },
   },
 ];
@@ -782,11 +816,11 @@ export const initialCidrRules = (): CidrRule[] => [
 /** Access tiers a new block can be granted. */
 export const ACCESS_LEVELS = ['Full Administrative', 'Warehouse Inbound', 'Read-Only Health Check', 'Finance Reconciliation Only'];
 
-/** Countries the geo-fence permits; the node list and the allowlist both draw from this. */
+/** Countries the geo-fence permits. `pop` is the location a rule from that region is filed under in the allowlist. */
 export const GEO_REGIONS = [
-  { code: 'LK', label: 'Sri Lanka (LK)' },
-  { code: 'US', label: 'United States (US)' },
-  { code: 'SG', label: 'Singapore (SG)' },
+  { code: 'LK', label: 'Sri Lanka (LK)', pop: 'Colombo, LK' },
+  { code: 'US', label: 'United States (US)', pop: 'New York, US' },
+  { code: 'SG', label: 'Singapore (SG)', pop: 'Singapore, SG' },
 ];
 
 /** Secret-rotation ladders with the days remaining, so the bar is arithmetic rather than decoration. */

@@ -183,11 +183,11 @@ const labelOf = (list: { key: string; label: string }[], key: string) => list.fi
 
 // ------------------------------------------------------------------ screen
 
-export default function Settings({ showToast, onGo }: SettingsProps) {
+export default function Settings({ showToast, onGo, flags, onFlagChange }: SettingsProps) {
   const [group, setGroup] = useState<GroupKey>('system');
 
   // ------------------------------------------------------------------ state: drafts, vault records, jobs
-  const [cfg, setCfg] = useState<Cfg>({ token: 'AET', currency: 'LKR', dateFmt: 'iso', zone: 'Asia/Colombo', routing: true });
+  const [cfg, setCfg] = useState<Cfg>({ token: 'AET', currency: 'LKR', dateFmt: 'iso', zone: 'Asia/Colombo' });
   const [cfgApplied, setCfgApplied] = useState<Cfg>(cfg);
   const [policy, setPolicy] = useState<Policy>({ schedule: 'daily', retention: 'r30', cipher: 'aes256', scope: 'full', auto: true, parity: true, freeze: false });
   const [policyApplied, setPolicyApplied] = useState<Policy>(policy);
@@ -199,11 +199,26 @@ export default function Settings({ showToast, onGo }: SettingsProps) {
   const [resyncing, setResyncing] = useState<string | null>(null);
   const [vaultOpen, setVaultOpen] = useState(false);
   const [restoreFor, setRestoreFor] = useState<Snapshot | null>(null);
+
+  // ------------------------------------------------------------------ state: the six group panels
+  // Each group keeps its own draft/applied pair, so an unsaved relay edit never blocks a policy save elsewhere.
+  const [entity, setEntity] = useState<StoreEntity>(initialEntity);
+  const [entityApplied, setEntityApplied] = useState<StoreEntity>(entity);
+  const [nodes, setNodes] = useState<StoreNode[]>(initialStoreNodes);
+  const [smtp, setSmtp] = useState<SmtpConfig>(initialSmtp);
+  const [smtpApplied, setSmtpApplied] = useState<SmtpConfig>(smtp);
+  const [rails, setRails] = useState<Rail[]>(initialRails);
+  const [sec, setSec] = useState<SecPolicy>(initialSecPolicy);
+  const [secApplied, setSecApplied] = useState<SecPolicy>(sec);
+  const [cidrs, setCidrs] = useState<CidrRule[]>(initialCidrRules);
   // Snapshot ids and hashes come from one counter so a written point can never collide with a seeded row.
   const idSeq = useRef(initialSnapshots().length);
 
   const dirtyCfg = JSON.stringify(cfg) !== JSON.stringify(cfgApplied);
   const dirtyPolicy = JSON.stringify(policy) !== JSON.stringify(policyApplied);
+  const dirtyEntity = JSON.stringify(entity) !== JSON.stringify(entityApplied);
+  const dirtySmtp = JSON.stringify(smtp) !== JSON.stringify(smtpApplied);
+  const dirtySec = JSON.stringify(sec) !== JSON.stringify(secApplied);
 
   /** Newest point the vault can actually restore from; drives the System panel's last-sync caption. */
   const latest = useMemo(() => snaps.filter((s) => s.status === 'verified').sort((a, b) => b.at - a.at)[0], [snaps]);
@@ -293,7 +308,7 @@ export default function Settings({ showToast, onGo }: SettingsProps) {
     setCfgApplied(cfg);
     logEvent(
       'SYSTEM_CONFIG_APPLY',
-      `Localisation applied · base ${cfg.currency}, timezone ${cfg.zone}, token prefix ${cfg.token}, order routing ${cfg.routing ? 'on' : 'off'}.`,
+      `Localisation applied · base ${cfg.currency}, timezone ${cfg.zone}, token prefix ${cfg.token}.`,
       reindexed ? 'warning' : 'info',
     );
     showToast(
@@ -311,6 +326,54 @@ export default function Settings({ showToast, onGo }: SettingsProps) {
       'warning',
     );
     showToast('Backup policy applied · the daemon picked up the new schedule.');
+  };
+
+  // ------------------------------------------------------------------ writes: the six group panels
+  const patchEntity = (p: Partial<StoreEntity>) => setEntity((prev) => ({ ...prev, ...p }));
+  const patchSmtp = (p: Partial<SmtpConfig>) => setSmtp((prev) => ({ ...prev, ...p }));
+  const patchSec = (p: Partial<SecPolicy>) => setSec((prev) => ({ ...prev, ...p }));
+
+  const applyEntity = () => {
+    setEntityApplied(entity);
+    logEvent(
+      'STORE_ENTITY_APPLY',
+      `Fulfilment entity applied · ${entity.legalName}, default hub ${entity.hubId}, low-stock override at ${entity.lowStock} units.`,
+      'warning',
+    );
+    showToast('Store settings applied · new orders route against the updated hub map.');
+  };
+
+  /** The relay's own Apply. Handshake verification calls this too, so the two paths cannot diverge. */
+  const applySmtp = () => {
+    setSmtpApplied(smtp);
+    logEvent('SMTP_CONFIG_APPLY', `Relay applied · ${smtp.host}:${smtp.port} over ${smtp.security}, sender ${smtp.fromEmail}.`, 'warning', 'verified', {
+      category: 'delivery',
+      scope: `Relay: ${smtp.host}`,
+    });
+    showToast('Relay configuration applied.');
+  };
+
+  const applySec = () => setSecApplied(sec);
+
+  /**
+   * Flip a module switch. Both the Flags panel and the System panel's routing tile come through here, so the
+   * sidebar, the flags screen and the audit ledger can never disagree about what is enabled.
+   */
+  const toggleFlag = (key: string) => {
+    const f = MODULE_FLAGS.find((x) => x.key === key);
+    if (!f) return;
+    const next = !flags[key];
+    onFlagChange(key, next);
+    logEvent(
+      'FEATURE_FLAG_TOGGLED',
+      next
+        ? `${f.label} enabled · ${f.nav ? `the ${f.nav} screen returns to navigation` : 'its runtime hooks resume accepting work'}.`
+        : `${f.label} disabled · ${f.offEffect}`,
+      next ? 'info' : 'warning',
+      'verified',
+      { category: 'configuration', scope: `Module: ${f.key}` },
+    );
+    showToast(next ? `${f.label} enabled.` : `${f.label} disabled · ${f.nav ? `${f.nav} removed from navigation.` : 'its channel stopped accepting work.'}`);
   };
 
   const runBackup = () => {
@@ -376,7 +439,7 @@ export default function Settings({ showToast, onGo }: SettingsProps) {
           {group === 'system' && (
             <>
               <AuditSnapshotCard events={events} onOpenVault={() => setVaultOpen(true)} />
-              <LocalisationCard cfg={cfg} patch={patchCfg} />
+              <LocalisationCard cfg={cfg} patch={patchCfg} routing={flags.routing} toggleRouting={() => toggleFlag('routing')} />
               <BackupSummaryCard
                 policy={policy}
                 latest={latest}
@@ -394,6 +457,76 @@ export default function Settings({ showToast, onGo }: SettingsProps) {
                 applyLabel="Apply System Settings"
               />
             </>
+          )}
+
+          {group === 'flags' && <FlagsPanel flags={flags} onToggle={toggleFlag} onGo={onGo} />}
+
+          {group === 'stores' && (
+            <StoresPanel
+              entity={entity}
+              patchEntity={patchEntity}
+              nodes={nodes}
+              setNodes={setNodes}
+              currency={cfg.currency}
+              setCurrency={(c) => patchCfg({ currency: c })}
+              zone={cfg.zone}
+              setZone={(z) => patchCfg({ zone: z })}
+              routing={flags.routing}
+              toggleRouting={() => toggleFlag('routing')}
+              // One footer for two drafts: the shared currency/timezone live in the localisation draft, so
+              // applying here commits both rather than leaving the screens half-saved.
+              dirty={dirtyCfg || dirtyEntity}
+              onApply={() => {
+                applyCfg();
+                applyEntity();
+              }}
+              onDiscard={() => {
+                setCfg(cfgApplied);
+                setEntity(entityApplied);
+                showToast('Changes discarded · the applied store and localisation settings are back in place.');
+              }}
+              logEvent={logEvent}
+              showToast={showToast}
+              onGo={onGo}
+            />
+          )}
+
+          {group === 'smtp' && (
+            <SmtpPanel
+              smtp={smtp}
+              patch={patchSmtp}
+              dirty={dirtySmtp}
+              onApply={applySmtp}
+              onDiscard={() => {
+                setSmtp(smtpApplied);
+                showToast('Relay draft discarded · the last verified server is back in place.');
+              }}
+              smsOn={!!flags.sms}
+              toggleSms={() => toggleFlag('sms')}
+              logEvent={logEvent}
+              showToast={showToast}
+              onGo={onGo}
+            />
+          )}
+
+          {group === 'gateways' && <PaymentsPanel rails={rails} setRails={setRails} logEvent={logEvent} showToast={showToast} onGo={onGo} />}
+
+          {group === 'audit' && <AuditPanel events={events} showToast={showToast} />}
+
+          {group === 'security' && (
+            <SecurityPanel
+              sec={sec}
+              patch={patchSec}
+              dirty={dirtySec}
+              onApply={applySec}
+              onDiscard={() => setSec(secApplied)}
+              cidrs={cidrs}
+              setCidrs={setCidrs}
+              smsOn={!!flags.sms}
+              logEvent={logEvent}
+              showToast={showToast}
+              onGo={onGo}
+            />
           )}
 
           {group === 'backups' && (
@@ -577,7 +710,7 @@ function StatTile({ label, value, note, tone }: { label: string; value: string; 
 // ------------------------------------------------------------------ system settings: localisation
 
 /** Card 2 of the mock: the four localisation controls over the order-routing switch card. */
-function LocalisationCard({ cfg, patch }: { cfg: Cfg; patch: (p: Partial<Cfg>) => void }) {
+function LocalisationCard({ cfg, patch, routing, toggleRouting }: { cfg: Cfg; patch: (p: Partial<Cfg>) => void; routing: boolean; toggleRouting: () => void }) {
   return (
     <section className={T.card}>
       <div className={HEAD}>
@@ -630,10 +763,11 @@ function LocalisationCard({ cfg, patch }: { cfg: Cfg; patch: (p: Partial<Cfg>) =
             <p className="text-[13px] font-bold text-slate-800">Multi-location Automated Order Routing</p>
             <p className="text-[11px] text-slate-500 mt-1">Auto-route order dispatch fulfillment to the nearest active warehouse hub based on physical inventory.</p>
           </div>
+          {/* Routing is the Multi-Warehouse feature flag, not a localisation draft, so it flips through the shell. */}
           <Switch
-            on={cfg.routing}
-            onClick={() => patch({ routing: !cfg.routing })}
-            title={cfg.routing ? 'Routing is on · dispatch picks the nearest hub' : 'Routing is off · every order routes to Colombo Central'}
+            on={routing}
+            onClick={toggleRouting}
+            title={routing ? 'Routing is on · dispatch picks the nearest hub' : 'Routing is off · every order routes to Colombo Central'}
           />
         </div>
       </div>

@@ -8,15 +8,14 @@
 import React from 'react';
 import { GitBranch, MessageSquare, MessageSquareText, Package, ShoppingCart, Tv } from 'lucide-react';
 import { Switch } from './ui';
-import { BODY, HEAD, HEAD_TITLE, type LogEvent } from './SettingsKit';
+import { BODY, HEAD, HEAD_TITLE } from './SettingsKit';
 import { MODULE_FLAGS, type FeatureFlag } from './settingsData';
 
 interface FlagsPanelProps {
-  /** Switch state per flag key. `routing` is mirrored from the System panel so both screens agree. */
+  /** Switch state per flag key. The shell owns it, because its own sidebar is derived from these values. */
   flags: Record<string, boolean>;
+  /** The shell's single toggle path: it flips the switch, writes the audit line and toasts the consequence. */
   onToggle: (key: string) => void;
-  logEvent: LogEvent;
-  showToast: (m: string) => void;
   /** Sidebar destination the operator is taken to when they open a module from its own card. */
   onGo: (nav: string) => void;
 }
@@ -67,24 +66,9 @@ function FlagCard({ f, on, onToggle, onGo }: { f: FeatureFlag; on: boolean; onTo
 }
 
 /** The whole flags group: six module tiles over a one-line summary of what is currently live. */
-export default function FlagsPanel({ flags, onToggle, logEvent, showToast, onGo }: FlagsPanelProps) {
+export default function FlagsPanel({ flags, onToggle, onGo }: FlagsPanelProps) {
   const live = MODULE_FLAGS.filter((f) => flags[f.key]).length;
   const hidden = MODULE_FLAGS.filter((f) => flags[f.key] && f.nav).map((f) => f.nav);
-
-  const toggle = (f: FeatureFlag) => {
-    const next = !flags[f.key];
-    onToggle(f.key);
-    logEvent(
-      'FEATURE_FLAG_TOGGLED',
-      next
-        ? `${f.label} enabled · ${f.nav ? `the ${f.nav} screen returns to navigation` : 'its runtime hooks resume accepting work'}.`
-        : `${f.label} disabled · ${f.offEffect}`,
-      next ? 'info' : 'warning',
-      'verified',
-      { category: 'configuration', scope: `Module: ${f.key}` },
-    );
-    showToast(next ? `${f.label} enabled.` : `${f.label} disabled · ${f.nav ? `${f.nav} removed from navigation.` : 'its channel stopped accepting work.'}`);
-  };
 
   return (
     <section className="bg-white border border-slate-200 rounded-2xl">
@@ -95,7 +79,7 @@ export default function FlagsPanel({ flags, onToggle, logEvent, showToast, onGo 
       <div className={BODY}>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {MODULE_FLAGS.map((f) => (
-            <FlagCard key={f.key} f={f} on={!!flags[f.key]} onToggle={() => toggle(f)} onGo={onGo} />
+            <FlagCard key={f.key} f={f} on={!!flags[f.key]} onToggle={() => onToggle(f.key)} onGo={onGo} />
           ))}
         </div>
         <p className="text-[11px] text-slate-500 border-t border-slate-100 pt-4">

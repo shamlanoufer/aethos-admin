@@ -23,6 +23,7 @@ import Roles from './Roles';
 import Notifications from './Notifications';
 // Local alias: the default export is the Settings screen, and `Settings` is already taken by the sidebar icon.
 import SettingsScreen from './Settings';
+import { gatedNavs, initialFlags } from './settingsData';
 import { CrumbsBar, CrumbsProvider } from './Crumbs';
 import { T } from './ui';
 import {
@@ -462,6 +463,10 @@ export default function Dashboard({ onSignOut, initialNav }: DashboardProps) {
   };
 
   // ------------------------------------------------------------------ navigation data: sidebar groups and their items
+  // Module feature flags live here rather than inside Settings because the console's own navigation is what they
+  // gate: switching Loyalty off has to remove the Loyalty entry from this list, not just dim a tile elsewhere.
+  const [flags, setFlags] = useState<Record<string, boolean>>(initialFlags);
+  const gate = gatedNavs();
   const navSections = [
     {
       title: 'OVERVIEW',
@@ -512,6 +517,11 @@ export default function Dashboard({ onSignOut, initialNav }: DashboardProps) {
       ],
     },
   ];
+
+  /** A flag that is off takes its module's destination out of the rail; an emptied group loses its heading too. */
+  const visibleNavSections = navSections
+    .map((sec) => ({ ...sec, items: sec.items.filter((i) => !(gate[i.name] && !flags[gate[i.name]])) }))
+    .filter((sec) => sec.items.length);
 
   // ------------------------------------------------------------------ render: frame, routed content, then shell overlays
   return (
@@ -564,7 +574,7 @@ export default function Dashboard({ onSignOut, initialNav }: DashboardProps) {
 
         {/* Collapsible Navigation Sections matching Component_44_d820dd5f.png */}
         <div className="flex-1 overflow-y-auto px-4 py-6 space-y-4 scrollbar-thin scrollbar-thumb-white/10">
-          {navSections.map((sec) => {
+          {visibleNavSections.map((sec) => {
             const isOpen = openSections[sec.title];
             return (
               <div key={sec.title} className="space-y-1">
@@ -911,8 +921,11 @@ export default function Dashboard({ onSignOut, initialNav }: DashboardProps) {
           {activeNav === 'Settings' ? (
             <SettingsScreen
               showToast={showToast}
-              // Pending configuration groups hand control back to the screen that owns their data today.
+              // Group panels hand control back to the screen that owns the data they reference.
               onGo={(nav) => setActiveNav(nav)}
+              // The shell keeps the module switches so its own sidebar reacts to them.
+              flags={flags}
+              onFlagChange={(key, next) => setFlags((f) => ({ ...f, [key]: next }))}
             />
           ) : activeNav === 'Profile' ? (
             <Profile

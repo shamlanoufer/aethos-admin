@@ -185,6 +185,7 @@ export function CheckTile({
   on,
   onClick,
   disabled,
+  disabledHint,
   titleCls,
 }: {
   title: React.ReactNode;
@@ -192,6 +193,8 @@ export function CheckTile({
   on: boolean;
   onClick: () => void;
   disabled?: boolean;
+  /** Why this rule is locked; defaults to the generic higher-tier wording. */
+  disabledHint?: string;
   titleCls?: string;
 }) {
   return (
@@ -200,7 +203,7 @@ export function CheckTile({
       onClick={onClick}
       disabled={disabled}
       aria-pressed={on}
-      title={disabled ? 'Locked by a higher-tier rule' : on ? 'Click to turn this rule off' : 'Click to turn this rule on'}
+      title={disabled ? disabledHint ?? 'Locked by a higher-tier rule' : on ? 'Click to turn this rule off' : 'Click to turn this rule on'}
       className="text-left w-full bg-slate-50 rounded-xl px-4 py-4 border border-transparent hover:border-slate-200 transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-60"
     >
       <span className="flex items-start justify-between gap-3">

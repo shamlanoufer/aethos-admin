@@ -79,7 +79,7 @@ function CredRow({
 }) {
   const shown = cred.secret && !revealed ? `${'•'.repeat(20)}${cred.value.slice(-4)}` : cred.value;
   return (
-    <Field label={cred.label} aside={cred.aside} hint={cred.secret ? 'Machine-issued · type nothing here, rotate it instead.' : 'Safe to embed in the client SDK.'}>
+    <Field label={cred.label} aside={cred.aside} hint={cred.hint ?? (cred.secret ? 'Machine-issued · type nothing here, rotate it instead.' : 'Read-only identity the processor issued to this merchant.')}>
       <span className="relative block">
         <input
           value={shown}

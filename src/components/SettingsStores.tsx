@@ -301,7 +301,7 @@ export default function StoresPanel(p: StoresPanelProps) {
       {/* ------------------------------------------------------------------ node roll-up */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <Kpi label="Configured nodes" value={fmtInt(nodes.length)} sub={`${nodes.filter((n) => n.online).length} accepting dispatch`} dot={standby.length ? 'bg-amber-500' : 'bg-emerald-500'} />
-        <Kpi label="Daily dispatch ceiling" value={fmtInt(totalCapacity)} unit="orders" sub={routing ? 'Split across nodes by the router' : 'Single-hub: the default node carries it all'} />
+        <Kpi label="Daily dispatch ceiling" value={fmtInt(totalCapacity)} sub={routing ? 'orders · split across nodes by the router' : 'orders · single-hub, the default node carries it all'} />
         <Kpi label="Countries in the perimeter" value={fmtInt(new Set(nodes.map((n) => n.country)).size)} sub={Array.from(new Set(nodes.map((n) => n.country))).join(', ')} foot="Checked against the Security geo-fence" />
       </div>
 

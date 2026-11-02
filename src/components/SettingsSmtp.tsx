@@ -147,7 +147,9 @@ export default function SmtpPanel(p: SmtpPanelProps) {
   const [lastHandshake, setLastHandshake] = useState(SETTINGS_NOW - 6 * 3600e3);
   const [reveal, setReveal] = useState<Record<string, boolean>>({});
   const [showAllEvents, setShowAllEvents] = useState(false);
-  const [webhookOk, setWebhookOk] = useState(true);
+  // The receiver's 200 is a recorded fact, so the probe cannot earn it a second time. What the ping really produces
+  // is a fresh measurement, which is why the badge reports the latency it just saw instead of a boolean.
+  const [ping, setPing] = useState<null | { ms: number }>(null);
 
   // One job at a time; the timer resolves it and writes the evidence it produced.
   useEffect(() => {
@@ -179,7 +181,7 @@ export default function SmtpPanel(p: SmtpPanelProps) {
         showToast('Test SMS queued to the operator handset.');
       }
       if (job === 'ping') {
-        setWebhookOk(true);
+        setPing({ ms: 84 });
         logEvent('WEBHOOK_PING_OK', `${WEBHOOK_CONFIG.url} answered HTTP 200 in 84 ms · subscription list unchanged.`, 'info', 'verified', { category: 'delivery', scope: 'Endpoint: sys-inventory' });
         showToast('Webhook answered HTTP 200 in 84 ms.');
       }
@@ -227,7 +229,11 @@ export default function SmtpPanel(p: SmtpPanelProps) {
             <Field label="SMTP Host Server" hint="Must resolve from the egress nodes; the handshake will not retry a private name.">
               <IconInput icon={Server} value={smtp.host} onChange={(v) => patch({ host: v })} title="Host the console opens a socket to" mono />
             </Field>
-            <Field label="Port & Security" aside={smtp.security === 'SSL / TLS' ? 'TLS Active' : undefined} hint="Implicit TLS and STARTTLS do not share a port · a mismatch refuses to apply.">
+            <Field
+              label="Port & Security"
+              aside={smtp.security === 'SSL / TLS' ? 'TLS on connect' : smtp.security === 'STARTTLS' ? 'TLS after STARTTLS' : undefined}
+              hint="Implicit TLS and STARTTLS do not share a port · a mismatch refuses to apply."
+            >
               <span className="flex items-center gap-2">
                 <input
                   value={smtp.port}
@@ -397,10 +403,15 @@ export default function SmtpPanel(p: SmtpPanelProps) {
               </div>
               <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between gap-3">
                 <span className="flex items-center gap-1.5 text-[11px] font-bold text-slate-600">
-                  {webhookOk ? <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" /> : <span className="w-3.5 h-3.5 rounded-full bg-amber-400" />}
-                  {job === 'ping' ? 'Pinging…' : webhookOk ? 'HTTP 200 OK' : 'HTTP 503 last seen'}
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                  {job === 'ping' ? 'Pinging…' : ping ? `HTTP 200 · last probe ${ping.ms} ms` : 'HTTP 200 OK'}
                 </span>
-                <button onClick={() => setJob('ping')} disabled={job !== null} title="Send a signed ping and read the response code" className="text-[11px] font-bold text-[#094777] hover:underline cursor-pointer disabled:text-slate-300 disabled:no-underline disabled:cursor-not-allowed">
+                <button
+                  onClick={() => setJob('ping')}
+                  disabled={job !== null}
+                  title={ping ? 'Send another signed ping' : 'Send a signed ping and read the response code'}
+                  className="text-[11px] font-bold text-[#094777] hover:underline cursor-pointer disabled:text-slate-300 disabled:no-underline disabled:cursor-not-allowed"
+                >
                   Ping Test
                 </button>
               </div>
@@ -448,8 +459,7 @@ export default function SmtpPanel(p: SmtpPanelProps) {
             />
             <Kpi
               label="Avg Provider Latency"
-              value={String(avgLatency)}
-              unit="ms"
+              value={`${avgLatency} ms`}
               trend={{ dir: avgLatency <= avgPrevLatency ? 'down' : 'up', text: `${avgPrevLatency - avgLatency >= 0 ? '-' : '+'}${Math.abs(avgPrevLatency - avgLatency)} ms vs previous 12h` }}
               foot="ACK after queued, measured at the relay edge"
             />

@@ -22,7 +22,6 @@ import { GREY_CTL, SEV_OPTIONS } from './SettingsKit';
 import {
   AUDIT_CATEGORIES,
   AUDIT_PAGE_SIZE,
-  AUDIT_RECORD_TOTAL,
   LEDGER_OPERATORS,
   matchLedger,
   utcStamp,
@@ -245,7 +244,9 @@ export default function AuditPanel({ events, showToast }: AuditPanelProps) {
 
         <div className={T.foot}>
           <span className={T.footText}>
-            Showing {matched === 0 ? 0 : offset + 1} - {offset + rows.length} of {fmtInt(AUDIT_RECORD_TOTAL + events.length)} cryptographic audit records
+            Showing {fmtInt(matched === 0 ? 0 : offset + 1)} - {fmtInt(offset + rows.length)} of{' '}
+            {/* `matched` is the count after the filters, so the total follows the query instead of naming the whole vault. */}
+            {fmtInt(matched)} cryptographic audit records
           </span>
           <span className="flex items-center gap-1.5">
             <PagerButton disabled={safePage === 1} onClick={() => setPage(1)}>First</PagerButton>
