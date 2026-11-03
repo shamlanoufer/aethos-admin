@@ -1,7 +1,8 @@
 // Abandoned Cart Report screen of the admin console, rendered by the Dashboard shell
 // (activeNav === 'Abandoned Carts'). Filterable session table with KPI cards, bulk chase actions,
-// a per-session detail modal, CSV/JSON export and saved campaign drafts; "Create Recovery Campaign"
-// swaps in the RecoveryCampaign wizard. All carts come from abandonedData.ts plus local state.
+// an order-evidenced recovery dialog, a per-session detail modal, CSV/JSON export and saved campaign
+// drafts; "Create Recovery Campaign" swaps in the RecoveryCampaign wizard. All carts come from
+// abandonedData.ts plus local state, and every accepted recovery reference comes from the order ledger.
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
@@ -21,6 +22,7 @@ import {
 import {
   BulkBar,
   BulkButton,
+  CancelButton,
   CheckRow,
   Chip,
   CopyButton,
@@ -39,7 +41,9 @@ import {
   Toggle,
   fmtInt,
 } from './ui';
-import { HUBS } from './ordersData';
+import { HUBS, Order, PAYMENT_META, PaymentStatus } from './ordersData';
+import { allOrders } from './refundsData';
+import { ACTOR, OPERATOR } from './operator';
 import {
   CART_NOW,
   CART_SNAPSHOT,
@@ -90,6 +94,49 @@ const shortName = (name: string) => name.split(' ').slice(0, 2).join(' ');
 
 const itemsSummary = (c: Cart) => `${c.items} ${c.items === 1 ? 'item' : 'items'}`;
 
+/** A completed checkout a recovery claim can be bound to, read off the real order ledger. */
+interface Lead {
+  id: string;
+  num: string;
+  total: number;
+  items: number;
+  date: string;
+  payment: PaymentStatus;
+}
+
+const toLead = (o: Order): Lead => ({ id: o.id, num: o.num, total: o.total, items: o.items, date: o.date, payment: o.payment });
+
+/** A settled checkout converts exactly one session, so whichever cart already holds an order claims it. */
+const claimedBy = (orderId: string, carts: Cart[]) => carts.find((c) => c.bucket === 'recovered' && c.orderId === orderId);
+
+/**
+ * Only a settled order carrying this session's customer email can convert it, so the ledger itself
+ * decides which references the recovery dialog will accept.
+ */
+const settledOrders = (cart: Cart, carts: Cart[]): Lead[] =>
+  allOrders()
+    .filter((o) => o.email.toLowerCase() === cart.email.toLowerCase() && (o.payment === 'paid' || o.payment === 'refunded') && !claimedBy(o.id, carts))
+    .map(toLead);
+
+/** Ledger-side explanation for a reference the recovery dialog refuses. */
+const rejectReason = (num: string, cart: Cart, carts: Cart[]): string => {
+  const order = allOrders().find((o) => o.num === num);
+  if (!order) return `${num} is not in the order ledger.`;
+  if (order.payment !== 'paid' && order.payment !== 'refunded')
+    return `${order.num} shows ${PAYMENT_META[order.payment].label.toLowerCase()} — nothing was captured, so it cannot convert a session.`;
+  if (order.email.toLowerCase() !== cart.email.toLowerCase())
+    return `${order.num} belongs to ${order.customer}, not ${cart.customer}; a recovery binds a session to its own customer's checkout.`;
+  const claim = claimedBy(order.id, carts);
+  if (claim) return `${order.num} is already recorded against ${claim.id}; one settled checkout converts one session.`;
+  return '';
+};
+
+// Tolerates the ledger form (#ORD-9824) and the bare digits an operator copies from a support ticket.
+const orderRef = (raw: string) => {
+  const digits = raw.replace(/[^0-9]/g, '');
+  return digits ? `#ORD-${digits}` : '';
+};
+
 // ------------------------------------------------------------------ report list screen
 
 export default function AbandonedCarts({ showToast, onOpenOrder }: Props) {
@@ -116,6 +163,8 @@ export default function AbandonedCarts({ showToast, onOpenOrder }: Props) {
   const [perPage, setPerPage] = useState(7);
   const [detail, setDetail] = useState<Cart | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
+  // Recovery dialog target, frozen with its accepted order references so the ledger cannot shift mid-form.
+  const [recover, setRecover] = useState<{ cart: Cart; leads: Lead[] } | null>(null);
 
   // ------------------------------------------------------------------ derived rows: pills, filters, paging
 
@@ -165,6 +214,8 @@ export default function AbandonedCarts({ showToast, onOpenOrder }: Props) {
   const extraCount = (stage !== 'all' ? 1 : 0) + (rail !== 'all' ? 1 : 0) + (hub !== 'all' ? 1 : 0) + (vipOnly ? 1 : 0) + (couponOnly ? 1 : 0) + (untouchedOnly ? 1 : 0);
   // Ledger footer: LKR value of every session not yet recovered.
   const atRisk = useMemo(() => carts.filter((c) => c.bucket !== 'recovered').reduce((s, c) => s + c.value, 0), [carts]);
+  // A session that already converted is no longer recoverable, so the headline card walks the same predicate.
+  const recoverable = carts.length - (pillCounts.recovered ?? 0);
 
   // ------------------------------------------------------------------ operator actions
 
@@ -196,6 +247,36 @@ export default function AbandonedCarts({ showToast, onOpenOrder }: Props) {
     setSelected([]);
     setDetail(null);
     showToast(`${verb} · ${fmtInt(hit.length)} ${hit.length === 1 ? 'session' : 'sessions'} updated.`);
+  };
+
+  // A recovery binds one session to one completed order, so the bulk control arms only for a single
+  // selected session whose customer already has an unclaimed settled checkout on the ledger; `recoverHint`
+  // is what the disabled button tells the operator instead.
+  const recoverTarget = useMemo(() => {
+    if (selected.length !== 1) return null;
+    const cart = carts.find((c) => c.id === selected[0]);
+    if (!cart || cart.bucket === 'recovered' || settledOrders(cart, carts).length === 0) return null;
+    return cart;
+  }, [selected, carts]);
+
+  const recoverHint =
+    selected.length > 1
+      ? 'One session at a time · each recovery binds its own order reference.'
+      : carts.find((c) => c.id === selected[0])?.bucket === 'recovered'
+      ? 'This session already converts to an order.'
+      : 'No unclaimed settled checkout in the ledger carries this customer, so there is nothing to bind this session to.';
+
+  // Same rule inside the session inspector: the recovery button only appears when there is an order to bind.
+  const detailLeads = useMemo(() => (detail && detail.bucket !== 'recovered' ? settledOrders(detail, carts) : []), [detail, carts]);
+
+  /** The evidenced write: the basket stays as it was, the session gains the order it turned into. */
+  const recordRecovery = (cart: Cart, lead: Lead) => {
+    patch(
+      [cart.id],
+      (c) => ({ ...c, bucket: 'recovered', signal: 'recovered', orderId: lead.id, orderNum: lead.num, note: `Converted to ${lead.num} · recorded by ${OPERATOR.short}` }),
+      'Recovery recorded'
+    );
+    setRecover(null);
   };
 
   // Blob + throwaway anchor trick: the browser writes the file locally, nothing is fetched.
@@ -261,18 +342,25 @@ export default function AbandonedCarts({ showToast, onOpenOrder }: Props) {
               updatedSub: stampOf(CART_NOW),
               touchTs: CART_NOW,
               emails: c.emails + 1,
+              // The note claims SMS only when the spec has an SMS channel, so the counter moves with it.
+              sms: spec.channels.sms ? c.sms + 1 : c.sms,
               note: `${id} step 1 dispatched · ${spec.channels.sms ? 'email + SMS' : 'email only'}`,
             }
           : c
       )
     );
-    // The snapshot is rewritten with the same numbers: launching never moves savedThisWeek in this mock.
-    setSnap((s) => ({ ...s, savedThisWeek: s.savedThisWeek }));
     setDrafts((d) => d.filter((x) => x.spec.name !== spec.name));
     setDraft(null);
     setView('list');
     setPage(1);
-    showToast(`${id} launched · ${fmtInt(ids.length)} sessions entered the ${spec.steps.length}-step recovery sequence.`);
+    // Step 1 is all this console writes - the remaining steps only exist as a schedule, and the KPI
+    // snapshot stays as the mock's month-to-date figures - so the toast says exactly that.
+    const later = spec.steps.length - 1;
+    showToast(
+      `${id} launched · step 1 of ${fmtInt(spec.steps.length)} dispatched to ${fmtInt(ids.length)} ${ids.length === 1 ? 'session' : 'sessions'}${
+        later > 0 ? ` · the remaining ${fmtInt(later)} ${later === 1 ? 'step' : 'steps'} are scheduled, not sent` : ''
+      }.`
+    );
   };
 
   // Drafts keep their audience criteria; reach is priced now and frozen onto the draft card.
@@ -336,7 +424,7 @@ export default function AbandonedCarts({ showToast, onOpenOrder }: Props) {
           sub="vs lastmonth"
           spark={[38, 46, 41, 55, 49, 63, 58, 74]}
         />
-        <Kpi label="RECOVERABLE SESSIONS" value={fmtInt(pillCounts.all)} unit="Carts" sub={`${fmtInt(pillCounts.high ?? 0)} flagged for instant reachout`} />
+        <Kpi label="RECOVERABLE SESSIONS" value={fmtInt(recoverable)} unit="Carts" sub={`${fmtInt(pillCounts.high ?? 0)} flagged for instant reachout`} />
         <Kpi
           label="RECOVERY RATE"
           prefix={`+${snap.rateDelta}%`}
@@ -663,7 +751,7 @@ export default function AbandonedCarts({ showToast, onOpenOrder }: Props) {
         </div>
       </div>
 
-      {/* ------------------------------------------------------------------ bulk actions: each button flips bucket/signal through patch() */}
+      {/* ------------------------------------------------------------------ bulk actions: chase buttons flip bucket/signal through patch(); recovery opens the evidence dialog */}
       {selected.length > 0 && (
         <BulkBar>
           {fmtInt(selected.length)} {selected.length === 1 ? 'session' : 'sessions'} selected
@@ -676,8 +764,16 @@ export default function AbandonedCarts({ showToast, onOpenOrder }: Props) {
           <BulkButton onClick={() => patch(selected, (c) => ({ ...c, bucket: 'high', signal: 'high', note: STAGE_META[c.stage].funnel }), 'Escalated to high priority')}>
             Escalate
           </BulkButton>
-          <BulkButton tone="rose" onClick={() => patch(selected, (c) => ({ ...c, bucket: 'recovered', signal: 'recovered', note: 'Recovered manually by the concierge desk' }), 'Marked recovered')}>
-            Mark Recovered
+          <BulkButton
+            tone="rose"
+            disabled={recoverTarget === null}
+            title={recoverTarget ? `Bind ${recoverTarget.id} to a settled checkout · one session per order` : recoverHint}
+            onClick={() => {
+              if (!recoverTarget) return;
+              setRecover({ cart: recoverTarget, leads: settledOrders(recoverTarget, carts) });
+            }}
+          >
+            Record Recovery
           </BulkButton>
           <BulkButton onClick={() => exportRows(selectedCarts, 'csv', `aethos-carts-selection-${selected.length}`)}>Export CSV</BulkButton>
           <BulkButton onClick={() => setSelected([])}>Clear</BulkButton>
@@ -693,9 +789,20 @@ export default function AbandonedCarts({ showToast, onOpenOrder }: Props) {
           onOpenOrder={onOpenOrder}
           onSend={() => patch([detail.id], (c) => ({ ...c, bucket: 'email', signal: 'sent', emails: c.emails + 1, note: 'Manual reminder dispatched · awaiting click' }), 'Reminder queued')}
           onVoucher={() => patch([detail.id], (c) => ({ ...c, bucket: 'discount', signal: 'promo', coupon: c.coupon ?? 'RECOVER-10-AUT', note: '10% voucher issued · awaiting redemption' }), 'Voucher issued')}
+          onRecover={
+            detailLeads.length > 0
+              ? () => {
+                  setRecover({ cart: detail, leads: detailLeads });
+                  setDetail(null);
+                }
+              : undefined
+          }
           onExport={() => exportRows([detail], 'csv', `aethos-${detail.id.replace('#', '')}`)}
         />
       )}
+
+      {/* ------------------------------------------------------------------ recovery evidence dialog */}
+      {recover && <RecoveryDialog cart={recover.cart} leads={recover.leads} carts={carts} onClose={() => setRecover(null)} onConfirm={(lead) => recordRecovery(recover.cart, lead)} />}
 
       {/* ------------------------------------------------------------------ export scope/format picker */}
       {exportOpen && (
@@ -726,6 +833,7 @@ function CartDetail({
   onOpenOrder,
   onSend,
   onVoucher,
+  onRecover,
   onExport,
 }: {
   cart: Cart;
@@ -734,6 +842,8 @@ function CartDetail({
   onOpenOrder: (id: string) => void;
   onSend: () => void;
   onVoucher: () => void;
+  /** Present only when a settled checkout exists to bind this session to; see the parent's detailLeads. */
+  onRecover?: () => void;
   onExport: () => void;
 }) {
   const meta = SIGNAL_META[cart.signal];
@@ -862,6 +972,12 @@ function CartDetail({
               Open {cart.orderNum}
             </button>
           )}
+          {onRecover && (
+            <button onClick={onRecover} className={T.outlineBtn} title="Bind this session to a completed order from the ledger">
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              Record Recovery
+            </button>
+          )}
           <button onClick={onVoucher} className={T.outlineBtn}>
             <Percent className="w-3.5 h-3.5" />
             Issue Voucher
@@ -869,6 +985,92 @@ function CartDetail({
           <button onClick={onSend} className={T.solidBtn}>
             <Send className="w-3.5 h-3.5" />
             Send Reminder
+          </button>
+        </ModalFoot>
+      </div>
+    </Modal>
+  );
+}
+
+// ------------------------------------------------------------------ recovery evidence
+
+/**
+ * Records a conversion this console could not otherwise prove: the operator names a settled checkout
+ * belonging to this session's customer — picked from the ledger or typed — and only that reference is
+ * written onto the cart. Nothing here captures a payment.
+ */
+function RecoveryDialog({ cart, leads, carts, onClose, onConfirm }: { cart: Cart; leads: Lead[]; carts: Cart[]; onClose: () => void; onConfirm: (lead: Lead) => void }) {
+  const [raw, setRaw] = useState('');
+  const typed = orderRef(raw);
+  const match = leads.find((l) => l.num === typed);
+  const error = typed !== '' && !match ? rejectReason(typed, cart, carts) : '';
+  // Eight cards is the readable ceiling; the free-text field reaches the rest of the customer's ledger.
+  const shown = leads.slice(0, 8);
+
+  return (
+    <Modal title="Record Cart Recovery" sub={`${cart.id} · ${cart.customer} · ${fmtLkr2(cart.value)} held at ${cart.hub}`} onClose={onClose} width="max-w-lg">
+      <div className="space-y-4">
+        <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3.5 text-[11px] text-slate-600 leading-relaxed">
+          This console records payments, it does not take them. A session only counts as recovered once it is bound to a checkout that settled, so every conversion on this
+          report carries an order reference anyone can open in Orders.
+        </div>
+
+        <div>
+          <label className={T.microLabel} htmlFor="recovery-order-ref">
+            Completed order reference
+          </label>
+          <input
+            id="recovery-order-ref"
+            value={raw}
+            onChange={(e) => setRaw(e.target.value)}
+            placeholder="#ORD-9824"
+            className="mt-1.5 w-full px-3 py-2.5 text-xs font-mono border border-slate-200 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-[#094777]/15 focus:border-[#094777]"
+          />
+          {error ? (
+            <p className="mt-1.5 flex items-start gap-1.5 text-[10px] font-bold text-rose-600 leading-snug">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-px" />
+              {error}
+            </p>
+          ) : (
+            <p className="mt-1.5 text-[10px] text-slate-400">
+              {match ? `${match.num} · ${fmtLkr2(match.total)} · ${PAYMENT_META[match.payment].label}` : `Accepted only if it matches one of the ${fmtInt(leads.length)} settled ${leads.length === 1 ? 'checkout' : 'checkouts'} below.`}
+            </p>
+          )}
+        </div>
+
+        <div>
+          <p className={T.microLabel}>Settled checkouts on file for {cart.email}</p>
+          <div className="mt-2 grid sm:grid-cols-2 gap-2">
+            {shown.map((l) => (
+              <button
+                key={l.id}
+                onClick={() => setRaw(l.num)}
+                className={`text-left rounded-xl border p-2.5 cursor-pointer transition-all ${typed === l.num ? 'border-[#094777] bg-[#094777]/[0.04] ring-2 ring-[#094777]/15' : 'border-slate-200 hover:bg-slate-50'}`}
+              >
+                <span className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-extrabold text-slate-900 font-mono">{l.num}</span>
+                  <span className={`text-[9px] font-bold uppercase tracking-wider ${l.payment === 'refunded' ? 'text-amber-600' : 'text-emerald-600'}`}>{PAYMENT_META[l.payment].label}</span>
+                </span>
+                <span className="block text-[10px] text-slate-400 mt-1">
+                  {fmtLkr2(l.total)} · {l.items} {l.items === 1 ? 'unit' : 'units'} · {l.date}
+                </span>
+              </button>
+            ))}
+          </div>
+          {leads.length > shown.length && <p className="mt-1.5 text-[10px] text-slate-400">+{fmtInt(leads.length - shown.length)} more on this customer — type the reference to reach them.</p>}
+        </div>
+
+        <ModalFoot note={`Signed as ${ACTOR} · the basket value stays as it was; only the order link is written.`}>
+          <CancelButton onClick={onClose} />
+          <button
+            type="button"
+            disabled={!match}
+            onClick={() => match && onConfirm(match)}
+            className={`px-4 py-2 rounded-lg text-xs font-bold transition-colors ${
+              match ? 'bg-[#094777] hover:bg-[#07385e] text-white cursor-pointer shadow-xs' : 'bg-slate-100 border border-slate-200 text-slate-400 cursor-not-allowed'
+            }`}
+          >
+            {match ? `Convert to ${match.num}` : 'Awaiting a settled order'}
           </button>
         </ModalFoot>
       </div>

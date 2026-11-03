@@ -42,7 +42,9 @@ import {
 } from './ui';
 import { HUBS } from './ordersData';
 import { RAILS } from './transactionsData';
+import { ACTOR } from './operator';
 import {
+  BASE_TS,
   DUAL_APPROVAL_LKR,
   PILLS,
   REASONS,
@@ -52,13 +54,17 @@ import {
   STATUS,
   Refund,
   RefundStatus,
+  canTransition,
   destView,
   daysBetween,
   fmtLkr2,
   initialRefunds,
   nextRefundId,
   nextRmaId,
+  nextStep,
+  relDate,
   timelineFor,
+  transitionBlock,
 } from './refundsData';
 import RefundIssue from './RefundIssue';
 
@@ -184,24 +190,52 @@ export default function Refunds({ showToast, onOpenOrder }: Props) {
 
   const toggle = (id: string) => setSelected((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
 
-  // Bulk status move. Only claims not already in the target state are 'moved'; when settling, their
-  // combined totals (LKR) are added to the ledger's refunded figure. A no-op selection just toasts.
+  // Bulk and detail status moves share one write path, gated by the lifecycle table the Issue wizard follows: a
+  // claim only moves along a legal step, and only the rows that actually moved are rewritten, signed and counted.
   const setStatus = (ids: string[], status: RefundStatus, verb: string) => {
-    const moved = refunds.filter((r) => ids.includes(r.id) && r.status !== status);
+    const targets = refunds.filter((r) => ids.includes(r.id));
+    const moved = targets.filter((r) => canTransition(r.status, status));
     if (moved.length === 0) {
-      showToast(`Nothing to ${verb.toLowerCase()} · every selected claim already holds that state.`);
+      // The refusal quotes the table's own reason for the first row, so a blocked jump explains itself.
+      const first = targets[0];
+      showToast(`Nothing to ${verb.toLowerCase()} · ${first ? transitionBlock(first, status) : 'no claim is selected.'}`);
       return;
     }
+    // Only a settlement moves money: the credit reaches the ledger when the gateway clears it, not when it is approved.
     const released = status === 'settled' ? moved.reduce((s, r) => s + r.total, 0) : 0;
-    setRefunds((list) => list.map((r) => (ids.includes(r.id) ? { ...r, status } : r)));
+    const movedIds = new Set(moved.map((r) => r.id));
+    // The claim keeps the stamp and the raiser it was opened with; this action is recorded as an audit line on the
+    // case note, signed with the session's clearance and dated to the console's clock.
+    const stamp = relDate(BASE_TS);
+    setRefunds((list) =>
+      list.map((r) => (movedIds.has(r.id) ? { ...r, status, note: `${verb} by ${ACTOR} · ${stamp} · ${r.note}` } : r))
+    );
     setSnap((s) => ({ ...s, refunded: s.refunded + released }));
     setSelected([]);
     setDetail(null);
+    const skipped = targets.length - moved.length;
     showToast(
-      `${verb} · ${fmtInt(moved.length)} ${moved.length === 1 ? 'claim' : 'claims'} updated${
-        released ? ` · ${fmtLkr2(released)} released to the ledger.` : '.'
-      }`
+      `${verb} · ${fmtInt(moved.length)} ${moved.length === 1 ? 'claim' : 'claims'} updated` +
+        (skipped > 0 ? ` · ${fmtInt(skipped)} ${skipped === 1 ? 'claim has' : 'claims have'} no legal step to ${STATUS[status].label}` : '') +
+        (released ? ` · ${fmtLkr2(released)} released to the ledger.` : '.')
     );
+  };
+
+  // Same table, read across the whole selection (which spans pages), so each bulk control arms only when at
+  // least one selected claim can actually take that step.
+  const movableTo = (status: RefundStatus) => selectedRefunds.filter((r) => canTransition(r.status, status));
+  const bulkTitle = (status: RefundStatus, doing: string) => {
+    const movable = movableTo(status).length;
+    if (movable > 0) {
+      // Spell out the split whenever a selection straddles the table, so the operator can see the click will not
+      // touch the odd claim out before committing it.
+      const skipped = selectedRefunds.length - movable;
+      return `${doing} ${fmtInt(movable)} ${movable === 1 ? 'claim' : 'claims'}` +
+        (skipped > 0 ? ` · ${fmtInt(skipped)} ${skipped === 1 ? 'claim has' : 'claims have'} no legal step to ${STATUS[status].label}` : '');
+    }
+    const blocked = transitionBlock(selectedRefunds[0], status);
+    const rest = selectedRefunds.length - 1;
+    return `${blocked}${rest > 0 ? ` (and ${fmtInt(rest)} more ${rest === 1 ? 'claim' : 'claims'})` : ''}`;
   };
 
   // Blob + object-URL download helper used by both the row export and the ledger export modal.
@@ -257,8 +291,9 @@ export default function Refunds({ showToast, onOpenOrder }: Props) {
     showToast(`Exported ${fmtInt(list.length)} refund ${list.length === 1 ? 'record' : 'records'} as ${format.toUpperCase()}.`);
   };
 
-  // Wizard hand-off. A draft is prepended untouched (no ledger totals move); an issued claim adds its
-  // total to refunded and splits its lines into salvaged vs written-off SKUs by the 'Write Off' restock text.
+  // Wizard hand-off. A draft is prepended untouched; an issued claim splits its lines into salvaged vs written-off
+  // SKUs by the 'Write Off' restock text but moves no money: the wizard commits as 'pending' or 'processing', and the
+  // credit only reaches the month's refunded total when Approve & Release settles it - same rule the bulk bar obeys.
   const commitRefund = (refund: Refund, kind: 'draft' | 'issue') => {
     setRefunds((list) => [refund, ...list]);
     setSelected([]);
@@ -272,7 +307,6 @@ export default function Refunds({ showToast, onOpenOrder }: Props) {
     const salvaged = refund.lines.filter((l) => !/Write Off/.test(l.restock)).length;
     setSnap((s) => ({
       ...s,
-      refunded: s.refunded + refund.total,
       restockedSkus: s.restockedSkus + salvaged,
       writtenOff: s.writtenOff + (refund.lines.length - salvaged),
     }));
@@ -674,9 +708,26 @@ export default function Refunds({ showToast, onOpenOrder }: Props) {
       {selected.length > 0 && (
         <BulkBar>
           {fmtInt(selected.length)} {selected.length === 1 ? 'claim' : 'claims'} selected
-          <BulkButton onClick={() => setStatus(selected, 'settled', 'Approved & released')}>Approve &amp; Release</BulkButton>
-          <BulkButton onClick={() => setStatus(selected, 'processing', 'Moved to in-flight')}>Mark In Flight</BulkButton>
-          <BulkButton tone="rose" onClick={() => setStatus(selected, 'rejected', 'Rejected')}>
+          <BulkButton
+            disabled={movableTo('settled').length === 0}
+            title={bulkTitle('settled', 'Release')}
+            onClick={() => setStatus(selected, 'settled', 'Approved & released')}
+          >
+            Approve &amp; Release
+          </BulkButton>
+          <BulkButton
+            disabled={movableTo('processing').length === 0}
+            title={bulkTitle('processing', 'Move')}
+            onClick={() => setStatus(selected, 'processing', 'Moved to in-flight')}
+          >
+            Mark In Flight
+          </BulkButton>
+          <BulkButton
+            tone="rose"
+            disabled={movableTo('rejected').length === 0}
+            title={bulkTitle('rejected', 'Reject')}
+            onClick={() => setStatus(selected, 'rejected', 'Rejected')}
+          >
             Reject
           </BulkButton>
           <BulkButton onClick={() => exportRows(selectedRefunds, 'csv', `aethos-refunds-selection-${selected.length}`)}>Export CSV</BulkButton>
@@ -690,7 +741,7 @@ export default function Refunds({ showToast, onOpenOrder }: Props) {
           onClose={() => setDetail(null)}
           showToast={showToast}
           onOpenOrder={() => onOpenOrder(detail.orderId)}
-          onApprove={() => setStatus([detail.id], 'settled', 'Approved & released')}
+          onAdvance={(status) => setStatus([detail.id], status, status === 'settled' ? 'Approved & released' : 'Moved to in-flight')}
           onReject={() => setStatus([detail.id], 'rejected', 'Rejected')}
           onExport={() => exportRows([detail], 'csv', `aethos-${detail.id.replace('#', '')}`)}
         />
@@ -721,7 +772,7 @@ function RefundDetail({
   onClose,
   showToast,
   onOpenOrder,
-  onApprove,
+  onAdvance,
   onReject,
   onExport,
 }: {
@@ -729,7 +780,8 @@ function RefundDetail({
   onClose: () => void;
   showToast: (m: string) => void;
   onOpenOrder: () => void;
-  onApprove: () => void;
+  /** Moves the claim to a status the transition table allows from where it stands. */
+  onAdvance: (status: RefundStatus) => void;
   onReject: () => void;
   onExport: () => void;
 }) {
@@ -738,7 +790,10 @@ function RefundDetail({
   const timeline = timelineFor(refund);
   // Elapsed days from the order's capture date to when the claim was raised; drives the window bar.
   const days = daysBetween(refund.ts, refund.orderTs);
-  const settled = refund.status === 'settled';
+  // The primary button is the claim's own next legal step, not a fixed 'settle' jump, and Reject obeys the
+  // same table - both read their disabled reason from it rather than inventing one here.
+  const next = nextStep(refund);
+  const canReject = canTransition(refund.status, 'rejected');
 
   return (
     <Modal title={`Refund ${refund.id}`} sub={`${refund.rma} raised against ${refund.orderNum} · immutable RMA ledger record.`} onClose={onClose}>
@@ -894,30 +949,22 @@ function RefundDetail({
             Open Order
           </button>
           <button
-            onClick={() => {
-              if (refund.status === 'rejected') {
-                showToast(`${refund.id} is already rejected · reopen it from the ledger instead.`);
-                return;
-              }
-              onReject();
-            }}
-            className={T.outlineBtn}
+            onClick={() => onReject()}
+            disabled={!canReject}
+            title={canReject ? `Reject ${refund.id} and notify the customer.` : transitionBlock(refund, 'rejected')}
+            className={`${T.outlineBtn} disabled:opacity-40 disabled:cursor-not-allowed`}
           >
             <Ban className="w-3.5 h-3.5" />
             Reject
           </button>
           <button
-            onClick={() => {
-              if (settled) {
-                showToast(`${refund.id} already settled to ${dv.label} on ${refund.date}.`);
-                return;
-              }
-              onApprove();
-            }}
-            className={T.solidBtn}
+            onClick={() => next && onAdvance(next.status)}
+            disabled={next === null}
+            title={next ? `${next.label}: ${STATUS[next.status].label} is the next step from ${st.label}.` : transitionBlock(refund, 'settled')}
+            className={`${T.solidBtn} disabled:opacity-40 disabled:cursor-not-allowed`}
           >
             <CheckCircle2 className="w-3.5 h-3.5" />
-            {settled ? 'Settled' : 'Approve & Release'}
+            {next ? next.label : st.label}
           </button>
         </ModalFoot>
       </div>

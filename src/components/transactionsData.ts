@@ -482,17 +482,21 @@ export interface WebhookAttempt {
 /** Three relay deliveries for a row, spaced three minutes apart; the seed has its own '-wh' suffix so this log never mirrors the trace timings. */
 export function webhooksFor(tx: Tx): WebhookAttempt[] {
   const s = seed(`${tx.hash}-wh`);
-  // Only attempt 2 can fail, and it shows '503 Unavailable' whenever s % 3 is non-zero - the same test that sets
-  // ok to true, so the flag and the printed code disagree (the drawer colours the cell from ok). Each attempt
-  // shifts the seed three bits further, so the three latency readings differ.
+  // Only attempt 2 can fail, and it reads '503 Unavailable' whenever s % 3 is non-zero. ok is derived from the
+  // code that gets printed rather than recomputed from s, so the drawer can never colour a '200 OK' line as a
+  // failure or a '503' as a success.
   // Event names read as <gateway>.<kind>_<stage>, walking the three stages of a payout: intent, succeeded, payout.
-  return [0, 1, 2].map((i) => ({
-    code: i === 0 ? '200 OK' : i === 1 ? (s % 3 === 0 ? '200 OK' : '503 Unavailable') : '200 OK',
-    at: hhmmss(tx.ts, i * 3 + 1),
-    event: `${tx.gateway}.${tx.kind}_${i === 0 ? 'intent' : i === 1 ? 'succeeded' : 'payout'}`,
-    latency: 6 + ((s >> (i * 3)) % 90),
-    ok: i !== 1 || s % 3 !== 0,
-  }));
+  // Each attempt shifts the seed three bits further, so the three latency readings differ.
+  return [0, 1, 2].map((i) => {
+    const code = i === 0 ? '200 OK' : i === 1 ? (s % 3 === 0 ? '200 OK' : '503 Unavailable') : '200 OK';
+    return {
+      code,
+      ok: code === '200 OK',
+      at: hhmmss(tx.ts, i * 3 + 1),
+      event: `${tx.gateway}.${tx.kind}_${i === 0 ? 'intent' : i === 1 ? 'succeeded' : 'payout'}`,
+      latency: 6 + ((s >> (i * 3)) % 90),
+    };
+  });
 }
 
 // ------------------------------------------------------------------ money maths and reconciliation drift

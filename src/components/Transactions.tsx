@@ -13,7 +13,6 @@ import {
   Copy,
   Download,
   Eye,
-  FileJson,
   Flag,
   Lock,
   RefreshCw,
@@ -106,6 +105,45 @@ const PERIODS: [string, string][] = [
   ['90', 'Last 90 Days'],
   ['all', 'All Time'],
 ];
+
+// ------------------------------------------------------------------ settlement routes and payout position
+
+// A release asks the gateway to put this movement into the next payout batch, so it only means something for
+// money that was captured and has not paid out yet: an authorised capture waiting to clear ('succeeded') and a
+// hold still in its capture window ('pending'). A decline captured nothing, a dispute sits with the issuer, a
+// credit has already left the account, and a settled row is already in a batch - releasing any of those would
+// invent a payout the processor can never produce.
+const SETTLE_FROM: TxStatus[] = ['succeeded', 'pending'];
+// An issuer chargeback is raised against movement that exists, so every state but a decline can be disputed.
+const DISPUTE_FROM: TxStatus[] = ['succeeded', 'pending', 'settled', 'refunded', 'reversed'];
+
+/** True when the gateway can actually move this row to `status`. */
+const canMove = (t: Tx, status: TxStatus): boolean => (status === 'settled' ? SETTLE_FROM : DISPUTE_FROM).includes(t.status);
+
+/** Ledger-side reason a row cannot enter a payout batch; what the disabled release controls print. */
+const settleBlockReason = (t: Tx) =>
+  t.status === 'failed'
+    ? 'the gateway declined it, so nothing was ever captured'
+    : t.status === 'disputed'
+    ? 'the issuer holds it outside the payout batch'
+    : t.status === 'settled'
+    ? 'it already sits in a payout batch'
+    : 'the credit has already left the account';
+
+/** What the settlement column reads once a row lands in the batch: captures settle, credit flows are credited. */
+const settleCaption = (t: Tx) => `${t.kind === 'capture' ? 'Settled' : 'Credited'} ${batchLabel(t.ts)}`;
+
+/** Signed payout position for a set of rows. Magnitudes would let a refund inflate it, so amounts are added as stored. */
+const positionOf = (list: Tx[]) => ({
+  gross: list.reduce((s, t) => s + t.amount, 0),
+  net: list.reduce((s, t) => s + netOf(t.amount), 0),
+});
+
+/** LKR with the table's typographic minus in front for a debit, so a negative position never reads as a gain. */
+const signedLkr = (n: number) => `${n < 0 ? '−' : ''}${fmtLkr(Math.abs(n))}`;
+
+/** Name of the action a reconcile card takes on one exception, which depends entirely on what that row is. */
+const reconAction = (t: Tx) => (canMove(t, 'settled') ? 'Release & clear' : t.status === 'disputed' ? 'Accept issuer hold' : 'Accept decline');
 
 // ------------------------------------------------------------------ ledger screen: state, derived rows, actions
 
@@ -213,6 +251,14 @@ export default function Transactions({ showToast, onOpenOrder }: Props) {
   const allOnPage = rows.length > 0 && rows.every((r) => selected.includes(r.id));
   // Bulk actions work off the full ledger rather than the page, so selections made on other pages still apply.
   const selectedTxs = txs.filter((t) => selected.includes(t.id));
+  // Each bulk control arms only when at least one selected row can reach its target state; the tooltip names the
+  // states that block it, so an inert button still explains itself.
+  const releasable = selectedTxs.filter((t) => canMove(t, 'settled'));
+  const disputable = selectedTxs.filter((t) => canMove(t, 'disputed'));
+  const blockedBy = (status: TxStatus) => {
+    const states = Array.from(new Set(selectedTxs.filter((t) => !canMove(t, status)).map((t) => TX_STATUS[t.status].label)));
+    return `Nothing selected can become ${TX_STATUS[status].label} · every row here is ${states.join(' / ')}.`;
+  };
   // Visible columns in table order; this same list drives the export writers.
   const visible = COLUMNS.filter((c) => cols[c.key]);
 
@@ -233,30 +279,83 @@ export default function Transactions({ showToast, onOpenOrder }: Props) {
   // Row checkbox: toggles one id without disturbing selections made on other pages.
   const toggle = (id: string) => setSelected((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
 
-  // The single write path behind every 'release / flag / reconcile' action (bulk bar, drawer, reconcile modal).
+  // The single write path behind every 'release / flag' action (bulk bar and drawer). Both target states are
+  // gated on canMove(), so a decline is never rewritten into a payout and a caption is never stamped on a row
+  // the processor cannot actually move.
   const setStatus = (ids: string[], status: TxStatus, verb: string) => {
-    // Only rows that actually change state count towards the toast and the recovered money.
-    const moved = txs.filter((t) => ids.includes(t.id) && t.status !== status);
+    const targets = txs.filter((t) => ids.includes(t.id));
+    const label = TX_STATUS[status].label.toLowerCase();
+    // Rows already in the target state are no-ops; rows with no route to it are refusals. Only this subset is written.
+    const moved = targets.filter((t) => t.status !== status && canMove(t, status));
     if (moved.length === 0) {
-      showToast(`Nothing to ${verb.toLowerCase()} · every selected row already holds that state.`);
+      const already = targets.filter((t) => t.status === status).length;
+      const refused = targets.length - already;
+      showToast(
+        `Nothing to ${verb.toLowerCase()} · ${fmtInt(already)} ${already === 1 ? 'entry' : 'entries'} already ${label}` +
+          (refused > 0 ? ` and ${fmtInt(refused)} ${refused === 1 ? 'entry has' : 'entries have'} no gateway route to it.` : '.')
+      );
       return;
     }
-    // Magnitudes are summed, so a refund released alongside a capture adds to the position instead of netting off.
-    const recovered = moved.reduce((s, t) => s + Math.abs(t.amount), 0);
-    // Every selected id is rewritten, not just those in moved: the caption follows the entry type (captures read
-    // 'Settled', credits 'Credited') on the T+5 batch date, and the batch id becomes bd_rlx plus four characters
-    // of the previous batch.
+    // A release is the only action that touches money; a dispute is a hold, not a payout.
+    const release = status === 'settled';
+    const { gross, net } = positionOf(moved);
+    const movedIds = new Set(moved.map((t) => t.id));
     setTxs((list) =>
       list.map((t) =>
-        ids.includes(t.id)
-          ? { ...t, status, settled: t.kind === 'capture' ? `Settled ${batchLabel(t.ts)}` : `Credited ${batchLabel(t.ts)}`, batch: `bd_rlx${t.batch.slice(3, 7)}` }
+        movedIds.has(t.id)
+          ? {
+              ...t,
+              status,
+              settled: status === 'disputed' ? 'Held by issuer' : settleCaption(t),
+              // Only a release reassigns the payout batch; flagging a chargeback leaves the batch it came from.
+              batch: release ? `bd_rlx${t.batch.slice(3, 7)}` : t.batch,
+            }
           : t
       )
     );
-    // KPI deltas in millions of LKR: gross gains recovered/1e6, net gains 97.1% of it (the 2.9% gateway fee).
-    setSnap((s) => ({ ...s, gross: +(s.gross + recovered / 1000000).toFixed(2), net: +(s.net + (recovered * 0.971) / 1000000).toFixed(2) }));
+    // KPI deltas in millions of LKR, from the same signed roll-up the toast quotes - gross is the movement, net is
+    // it after the blended gateway fee. A credit released beside a capture nets off rather than padding it.
+    if (release) {
+      setSnap((s) => ({ ...s, gross: +(s.gross + gross / 1000000).toFixed(2), net: +(s.net + net / 1000000).toFixed(2) }));
+    }
+    const skipped = targets.length - moved.length;
+    showToast(
+      `${verb} · ${fmtInt(moved.length)} ledger ${moved.length === 1 ? 'entry' : 'entries'} updated` +
+        (skipped > 0 ? ` · ${fmtInt(skipped)} ${skipped === 1 ? 'entry' : 'entries'} left alone (no gateway route to ${label})` : '') +
+        (release ? ` · ${signedLkr(gross)} gross · ${signedLkr(net)} net to the payout position.` : '.')
+    );
     setSelected([]);
-    showToast(`${verb} · ${fmtInt(moved.length)} ledger ${moved.length === 1 ? 'entry' : 'entries'} updated, ${fmtLkr(recovered)} recovered to the payout position.`);
+  };
+
+  // Reconcile's own write path, so clearing an exception cannot silently become a release. Pending money is
+  // released into the batch; a decline or an issuer hold is confirmed instead, because paying out a row the
+  // gateway never captured would fabricate the settlement. Returns the ids this cleared so the dialog can drop
+  // them from its open list and keep its 'cleared this session' count honest.
+  const resolveExceptions = (ids: string[]): string[] => {
+    const targets = txs.filter((t) => ids.includes(t.id));
+    if (targets.length === 0) return [];
+    const released = targets.filter((t) => canMove(t, 'settled'));
+    const confirmed = targets.filter((t) => !canMove(t, 'settled'));
+    const idSet = new Set(ids);
+    setTxs((list) =>
+      list.map((t) => {
+        if (!idSet.has(t.id)) return t;
+        if (canMove(t, 'settled')) {
+          return { ...t, status: 'settled' as TxStatus, settled: settleCaption(t), batch: `bd_rlx${t.batch.slice(3, 7)}` };
+        }
+        // The exception stands down: the caption records what the gateway report proved.
+        return { ...t, settled: t.status === 'disputed' ? 'Issuer hold confirmed · excluded from batch' : 'Decline confirmed · nothing captured' };
+      })
+    );
+    const { gross, net } = positionOf(released);
+    if (released.length > 0) {
+      setSnap((s) => ({ ...s, gross: +(s.gross + gross / 1000000).toFixed(2), net: +(s.net + net / 1000000).toFixed(2) }));
+    }
+    const parts = [];
+    if (released.length > 0) parts.push(`${fmtInt(released.length)} ${released.length === 1 ? 'entry' : 'entries'} released to the payout batch (${signedLkr(gross)} gross · ${signedLkr(net)} net)`);
+    if (confirmed.length > 0) parts.push(`${fmtInt(confirmed.length)} ${confirmed.length === 1 ? 'exception' : 'exceptions'} confirmed against the gateway report, nothing to pay out`);
+    showToast(`Reconciled · ${parts.join(' · ')}.`);
+    return ids;
   };
 
   // Blob download helper for the export writers; the object URL is revoked straight after the synthetic click.
@@ -723,17 +822,21 @@ export default function Transactions({ showToast, onOpenOrder }: Props) {
                             </Chip>
                           </td>
                         );
-                      // Amount: magnitude with a typographic minus for out-bound flows, LKR printed as its own
-                      // suffix, and the same figure converted to USD at the fixed ledger rate.
-                      if (key === 'amount')
+                      // Amount: the signed figure itself, so a dispute that the ledger books as a debit prints with
+                      // a typographic minus like any other credit flow (the flow icon keeps reading the entry's
+                      // direction). LKR is printed as its own suffix and the same figure converts to USD at the
+                      // fixed ledger rate.
+                      if (key === 'amount') {
+                        const debit = t.amount < 0;
                         return (
-                          <td className={`${T.tdTrail} font-extrabold ${out ? 'text-rose-600' : 'text-slate-900'}`} key={key}>
-                            {out ? '−' : ''}
+                          <td className={`${T.tdTrail} font-extrabold ${debit ? 'text-rose-600' : 'text-slate-900'}`} key={key}>
+                            {debit ? '−' : ''}
                             {fmtLkr(Math.abs(t.amount)).replace('LKR ', '')}
                             <span className="text-[10px] font-bold text-slate-400 ml-1">LKR</span>
                             <p className="text-[10px] font-semibold text-slate-400">{usdOf(Math.abs(t.amount)).toFixed(2)} USD</p>
                           </td>
                         );
+                      }
                       // Fallthrough column (settled): amber while clearing, plus the payout batch id.
                       return (
                         <td className={`${T.tdTrail} text-[11px] ${t.status === 'pending' ? 'text-amber-600 font-bold' : 'text-slate-500'}`} key={key}>
@@ -816,8 +919,19 @@ export default function Transactions({ showToast, onOpenOrder }: Props) {
       {selected.length > 0 && (
         <BulkBar>
           {fmtInt(selected.length)} {selected.length === 1 ? 'entry' : 'entries'} selected
-          <BulkButton onClick={() => setStatus(selected, 'settled', 'Released to settlement')}>Capture &amp; Settle</BulkButton>
-          <BulkButton tone="rose" onClick={() => setStatus(selected, 'disputed', 'Flagged as disputed')}>
+          <BulkButton
+            disabled={releasable.length === 0}
+            title={releasable.length === 0 ? blockedBy('settled') : `Release ${fmtInt(releasable.length)} ${releasable.length === 1 ? 'entry' : 'entries'} into the next payout batch`}
+            onClick={() => setStatus(selected, 'settled', 'Released to settlement')}
+          >
+            Capture &amp; Settle
+          </BulkButton>
+          <BulkButton
+            tone="rose"
+            disabled={disputable.length === 0}
+            title={disputable.length === 0 ? blockedBy('disputed') : `Open an issuer chargeback against ${fmtInt(disputable.length)} ${disputable.length === 1 ? 'entry' : 'entries'}`}
+            onClick={() => setStatus(selected, 'disputed', 'Flagged as disputed')}
+          >
             Flag Dispute
           </BulkButton>
           {/* Bulk export reuses the same visible-column projection, named by selection size. */}
@@ -862,7 +976,7 @@ export default function Transactions({ showToast, onOpenOrder }: Props) {
           exceptions={exceptions}
           autoSettle={snap.autoSettle}
           onClose={() => setReconcileOpen(false)}
-          onResolve={(ids) => setStatus(ids, 'settled', 'Reconciled')}
+          onResolve={resolveExceptions}
           showToast={showToast}
         />
       )}
@@ -897,7 +1011,9 @@ function TxDetail({
   const hooks = webhooksFor(tx);
   // Fee in whole LKR on the magnitude (2.9% + LKR 35), so a refund's fee still reads as a cost, not a credit.
   const fee = feeOf(tx.amount);
-  const out = meta.dir === 'out';
+  // Whether this movement debits the account, read off the stored amount rather than the flow label, so the
+  // figure the drawer prints carries the same sign the table gives it.
+  const debit = tx.amount < 0;
 
   return (
     <Modal title={`Ledger Entry ${tx.hash}`} sub="Immutable gateway conversation, webhook relay log and settlement position for this entry." onClose={onClose}>
@@ -925,12 +1041,13 @@ function TxDetail({
           </div>
           <div className="rounded-xl border border-slate-100 bg-slate-50/60 p-4 space-y-2.5 text-[11px]">
             <p className={T.microLabel}>Money movement</p>
-            {/* Gross is the row magnitude in LKR, net that magnitude less the blended fee, and the USD line is the
-                net converted at the fixed ledger rate (the table's USD line converts the gross instead). */}
-            <KV label="Gross" value={fmtLkr(Math.abs(tx.amount))} tone={out ? 'text-rose-600' : 'text-slate-900'} />
+            {/* Gross is the row's signed movement in LKR and net is that figure less the blended fee; the fee is
+                charged on the magnitude, so it reads as a cost on a debit too. The USD line converts the same
+                gross the table's USD line converts, so the two views of one row always agree. */}
+            <KV label="Gross" value={signedLkr(tx.amount)} tone={debit ? 'text-rose-600' : 'text-slate-900'} />
             <KV label="Gateway fee" value={fmtLkr(fee)} tone="text-slate-500" />
-            <KV label="Net to ledger" value={fmtLkr(netOf(tx.amount))} />
-            <KV label="Net (USD)" value={`${usdOf(netOf(tx.amount)).toFixed(2)} USD`} tone="text-slate-500" />
+            <KV label="Net to ledger" value={signedLkr(netOf(tx.amount))} />
+            <KV label="Gross (USD)" value={`${usdOf(Math.abs(tx.amount)).toFixed(2)} USD`} tone="text-slate-500" />
             <KV label="Linked order" value={tx.orderNum} />
           </div>
         </div>
@@ -1029,23 +1146,21 @@ function TxDetail({
             <Copy className="w-3.5 h-3.5" />
             Copy ID
           </button>
-          {/* Export Row writes this one row through the screen's visible-column projection. */}
+          {/* Export Row writes this one row as CSV through the screen's visible-column projection. */}
           <button onClick={onExport} className={T.ghostBtn}>
-            <FileJson className="w-3.5 h-3.5" />
+            <Download className="w-3.5 h-3.5" />
             Export Row
           </button>
-          {/* Rows already in a settled state refuse here; anything else hands the id to the shared release
-              handler and closes the drawer. */}
+          {/* Release arms only for a row the gateway can actually pay out; anything else reads as inert at the
+              control and says why, rather than pretending to settle a decline. */}
           <button
             onClick={() => {
-              if (tx.status === 'settled' || tx.status === 'succeeded') {
-                showToast('This entry is already settled against the payout batch.');
-                return;
-              }
               onSettle();
               onClose();
             }}
-            className={T.solidBtn}
+            disabled={!canMove(tx, 'settled')}
+            title={canMove(tx, 'settled') ? `Put ${tx.hash} into the ${batchLabel(tx.ts)} payout batch.` : `This entry cannot settle · ${settleBlockReason(tx)}.`}
+            className={`${T.solidBtn} disabled:opacity-40 disabled:cursor-not-allowed`}
           >
             <Activity className="w-3.5 h-3.5" />
             Release to Settlement
@@ -1163,13 +1278,17 @@ function ReconcileModal({
   exceptions: Tx[];
   autoSettle: boolean;
   onClose: () => void;
-  onResolve: (ids: string[]) => void;
+  /** Clears the listed exceptions and returns the ids it actually cleared; releasing is not the only way to reconcile. */
+  onResolve: (ids: string[]) => string[];
   showToast: (m: string) => void;
 }) {
   // Run machine: 'idle' hides the discrepancy panel, 'running' shows the progress caption and 'done' reveals the
   // drift cards. open is the dialog's own list of still-unresolved ids, seeded from the exceptions it mounted with.
   const [phase, setPhase] = useState<'idle' | 'running' | 'done'>('idle');
   const [open, setOpen] = useState(exceptions.map((e) => e.id));
+  // The denominator for 'cleared this session': exceptions shrinks live as rows leave the ledger's exception
+  // states, so counting against it would under-report anything this dialog released.
+  const [total] = useState(exceptions.length);
   // Handle for the fake matching delay, plus a counter that only exists to recompute the batch roll-up after a run.
   const timer = useRef<number | null>(null);
   const [tick, setTick] = useState(0);
@@ -1177,18 +1296,18 @@ function ReconcileModal({
   // Drop a pending timer if the dialog unmounts mid-run, so the delayed setState cannot land on a closed modal.
   useEffect(() => () => { if (timer.current) window.clearTimeout(timer.current); }, []);
 
-  // Payout-batch roll-up: gateway-reported and booked LKR summed per batch id, capped at the first six batches.
+  // Payout-batch roll-up: per batch id, what the gateway's payout report shows against what this ledger booked,
+  // capped at the first six batches. Both sides are magnitudes because the question is 'did the report carry this
+  // movement', not 'what does the account hold'.
   // tick is a dependency the body never reads - it only forces a recompute after a run, and because driftFor() is
   // a digest of the row id, a re-run always reproduces the same totals.
   const batches = useMemo(() => {
-    const map = new Map<string, { id: string; expected: number; booked: number; rows: number }>();
+    const map = new Map<string, { id: string; reported: number; booked: number; rows: number }>();
     exceptions.forEach((e) => {
-      const cur = map.get(e.batch) ?? { id: e.batch, expected: 0, booked: 0, rows: 0 };
+      const cur = map.get(e.batch) ?? { id: e.batch, reported: 0, booked: 0, rows: 0 };
       const drift = driftFor(e);
-      // 'Gateway reported' accumulates drift.expected and 'Booked' accumulates drift.reported - the labels are
-      // swapped relative to what driftFor() names its fields.
-      cur.expected += drift.expected;
-      cur.booked += drift.reported;
+      cur.reported += drift.reported;
+      cur.booked += drift.expected;
       cur.rows += 1;
       map.set(e.batch, cur);
     });
@@ -1252,8 +1371,8 @@ function ReconcileModal({
                 <tr key={b.id} className={T.row}>
                   <td className={`${T.td} font-mono text-[11px]`}>{b.id}</td>
                   <td className={T.td}>{fmtInt(b.rows)}</td>
-                  <td className={T.td}>{fmtLkr(b.expected)}</td>
-                  <td className={`${T.tdTrail} font-bold ${b.booked === b.expected ? 'text-emerald-600' : 'text-amber-600'}`}>{fmtLkr(b.booked)}</td>
+                  <td className={T.td}>{fmtLkr(b.reported)}</td>
+                  <td className={`${T.tdTrail} font-bold ${b.reported === b.booked ? 'text-emerald-600' : 'text-amber-600'}`}>{fmtLkr(b.booked)}</td>
                 </tr>
               ))}
               {batches.length === 0 && <EmptyRow colSpan={4} title="No open exceptions · the ledger is fully reconciled." />}
@@ -1271,25 +1390,32 @@ function ReconcileModal({
               {phase === 'done' &&
                 unresolved.map((e) => {
                   const drift = driftFor(e);
+                  const releasable = canMove(e, 'settled');
                   return (
                     <div key={e.id} className="flex items-start gap-3 rounded-xl border border-slate-100 bg-slate-50/50 px-3.5 py-2.5">
                       <Ban className="w-4 h-4 text-rose-500 mt-0.5 shrink-0" />
                       <span className="flex-1 min-w-0">
                         <span className="block text-[11px] font-bold text-slate-800 truncate">{e.hash}</span>
                         <span className="block text-[10px] text-slate-500">
-                          {drift.reason} · {e.orderNum} · {fmtLkr(drift.expected - drift.reported)} drift
+                          {TX_STATUS[e.status].label} · {drift.reason} · {e.orderNum} · {fmtLkr(drift.expected - drift.reported)} drift
                         </span>
                       </span>
-                      {/* Resolve settles this row through the screen's shared handler and drops it from the
-                          dialog's open list. */}
+                      {/* One action per exception, named for what it writes: pending money is released into the
+                          batch, a hold or a decline is only confirmed. The dialog then clears the ids the screen
+                          actually resolved, so its count cannot drift ahead of the ledger. */}
                       <button
                         onClick={() => {
-                          onResolve([e.id]);
-                          setOpen((p) => p.filter((x) => x !== e.id));
+                          const cleared = onResolve([e.id]);
+                          setOpen((p) => p.filter((x) => !cleared.includes(x)));
                         }}
+                        title={
+                          releasable
+                            ? `Release ${e.hash} into the ${batchLabel(e.ts)} batch · ${signedLkr(e.amount)} to the payout position.`
+                            : `Confirm ${TX_STATUS[e.status].label.toLowerCase()} against the gateway report · ${settleBlockReason(e)}.`
+                        }
                         className="text-[11px] font-bold text-[#094777] hover:underline cursor-pointer whitespace-nowrap"
                       >
-                        Resolve
+                        {reconAction(e)}
                       </button>
                     </div>
                   );
@@ -1301,22 +1427,23 @@ function ReconcileModal({
           </div>
         )}
 
-        {/* Foot note counts what this session cleared (total exceptions minus the dialog's open list) only after a
-            run; before that it states the read-only contract. */}
+        {/* Foot note counts what this session cleared against the exception list the dialog mounted with (a
+            released row leaves the ledger's exception states, so the live list would under-count it). */}
         <ModalFoot
           note={
             phase === 'done'
-              ? `${fmtInt(exceptions.length - unresolved.length)} of ${fmtInt(exceptions.length)} exceptions cleared this session.`
+              ? `${fmtInt(total - open.length)} of ${fmtInt(total)} exceptions cleared this session.`
               : 'Reconciliation is read-only until you resolve an exception.'
           }
         >
           <CancelButton onClick={onClose} label={phase === 'idle' ? 'Cancel' : 'Close'} />
-          {/* Resolve all is one call for every still-open exception, offered only while the list is non-empty. */}
+          {/* Resolve all is one call for every still-open exception, offered only while the list is non-empty. It
+              releases what can settle and confirms the rest, exactly like the per-card action. */}
           {phase === 'done' && unresolved.length > 0 && (
             <button
               onClick={() => {
-                onResolve(unresolved.map((u) => u.id));
-                setOpen([]);
+                const cleared = onResolve(unresolved.map((u) => u.id));
+                setOpen((p) => p.filter((x) => !cleared.includes(x)));
               }}
               className={T.outlineBtn}
             >

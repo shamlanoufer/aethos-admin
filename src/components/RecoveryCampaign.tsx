@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { Chip, Modal, PageHeader, T, fmtInt } from './ui';
 import { useCrumbs } from './Crumbs';
+import { OPERATOR } from './operator';
 import {
   COLLECTIONS,
   CampaignSpec,
@@ -818,11 +819,15 @@ export default function RecoveryCampaign({ showToast, carts, initial, onCancel, 
               Launch Campaign ({fmtInt(impact.reach)} Sessions)
             </button>
             <button
-              onClick={() => showToast(`Test dispatch queued to sarah.j@aethos.com via ${spec.channels.email ? 'SendGrid Enterprise' : 'the console inbox'}.`)}
-              className="mt-2 w-full px-3 py-2.5 bg-white/5 hover:bg-white/10 border border-white/15 rounded-xl text-[11px] font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors"
+              onClick={() => showToast(`Test dispatch queued to ${OPERATOR.email} · ${id} step 1 preview.`)}
+              disabled={!spec.channels.email}
+              title={spec.channels.email ? `Preview this recovery copy to the signed-in operator (${OPERATOR.email}).` : 'Turn on the email channel to preview a dispatch.'}
+              className={`mt-2 w-full px-3 py-2.5 bg-white/5 border border-white/15 rounded-xl text-[11px] font-bold flex items-center justify-center gap-2 transition-colors ${
+                spec.channels.email ? 'hover:bg-white/10 text-white cursor-pointer' : 'text-white/40 cursor-not-allowed'
+              }`}
             >
               <Mail className="w-3.5 h-3.5" />
-              Send Test to Admin (sarah.j@aethos.com)
+              Send Test to {OPERATOR.email}
             </button>
             {errors.length > 0 && <p className="mt-2 text-[10px] font-bold text-amber-300 leading-snug">{errors[0]}</p>}
           </div>

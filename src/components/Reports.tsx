@@ -1,7 +1,9 @@
 // Reports & Analytics screen of the Aethos admin console, opened from the Dashboard shell's OVERVIEW nav
-// (activeNav === 'Reports'). A report builder: pick a type, a date range and a format, then compile a real CSV
-// download, a PDF preview, a scheduled-automation form and an export-history table.
-// Nothing is fetched - the catalog, record counts, revenue tiles and artifact list are all mocked in this file.
+// (activeNav === 'Reports'). A report builder: pick a type, a date range and a format, then compile a CSV or a PDF.
+// Both formats write real bytes through pdfKit.ts, and the money figures the screen quotes are summed out of the very
+// rows those files carry, so a preview cannot describe a document the download button would not produce.
+// Nothing is fetched: the catalog, the population counts and the archived records are mocked here, while any artifact
+// marked Ready holds a Blob this session compiled.
 import React, { useState } from 'react';
 import {
   BarChart2,
@@ -24,6 +26,8 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { Modal, T } from './ui';
+import { OPERATOR } from './operator';
+import { buildPdf, digestOf, download, sizeOf } from './pdfKit';
 
 // ------------------------------------------------------------------ screen contract and mock shapes
 
@@ -46,14 +50,162 @@ type ReportTypeId =
 // Id of a quick-filter chip; selecting one rewrites the two date inputs and the summary band together.
 type DatePreset = 'today' | '7d' | '30d' | 'this_month' | 'last_quarter';
 
-/** Row of the Recent Downloads list: artifact name, human-readable size, relative time and file kind. */
-interface RecentDownloadItem {
+/**
+ * One compiled artifact, shared by the Recent Downloads card, the View All modal and the Export History table so the
+ * three surfaces cannot disagree about what has been compiled.
+ *
+ * `bytes` is the blob this session produced. Archive rows carried in from an earlier session keep their names and
+ * dates but have no contents to serve, which is why their download control renders disabled rather than toasting.
+ */
+interface Artifact {
   id: string;
   name: string;
-  size: string;
-  time: string;
-  type: 'pdf' | 'csv';
+  kind: 'pdf' | 'csv';
+  /** Date range the artifact was compiled for, shown verbatim in Export History. */
+  range: string;
+  /** Relative compile time for the lists; every entry this session writes is 'Just now'. */
+  when: string;
+  bytes: Blob | null;
 }
+
+/** Weight of an artifact for the lists: its real byte count, or an explicit marker when only the name survives. */
+const artifactSize = (item: Artifact) => (item.bytes ? sizeOf(item.bytes.size) : 'Archived');
+
+// ------------------------------------------------------------------ compiled export payload
+//
+// The entire export lives at module scope: one header set, five transaction rows, and the money figures summed out of
+// those rows. CSV and PDF are two renderings of this same data and the preview tiles read the same totals, so no
+// button can quote a figure its own file does not contain.
+
+const EXPORT_HEADERS = [
+  'Report',
+  'Record ID',
+  'Date',
+  'Channel',
+  'Category',
+  'Gross Sales (LKR)',
+  'Discounts (LKR)',
+  'Tax & VAT (LKR)',
+  'Net Revenue (LKR)',
+  'Status',
+];
+
+/** One transaction line of the export. Amounts stay numbers so the totals can be summed instead of re-parsed. */
+interface ExportRow {
+  recordId: string;
+  date: string;
+  channel: string;
+  category: string;
+  gross: number;
+  discounts: number;
+  tax: number;
+  status: string;
+}
+
+// A five-row sample extract: the console has no query layer, so every report type and range compiles these same rows.
+const EXPORT_ROWS: ExportRow[] = [
+  { recordId: 'ORD-98210', date: '2024-08-30', channel: 'Direct Storefront', category: 'Electronics & Wearables', gross: 14200, discounts: 500, tax: 1200, status: 'Completed' },
+  { recordId: 'ORD-98211', date: '2024-08-29', channel: 'Mobile App', category: 'Beauty & Fragrance', gross: 8231, discounts: 200, tax: 658, status: 'Completed' },
+  { recordId: 'ORD-98212', date: '2024-08-28', channel: 'Wholesale & B2B', category: 'Home & Living', gross: 18900, discounts: 1200, tax: 1512, status: 'Settled' },
+  { recordId: 'ORD-98213', date: '2024-08-27', channel: 'Direct Storefront', category: 'Groceries & Pantry', gross: 4500, discounts: 0, tax: 360, status: 'Completed' },
+  { recordId: 'ORD-98214', date: '2024-08-26', channel: 'Direct Storefront', category: 'Fashion & Apparel', gross: 11200, discounts: 800, tax: 896, status: 'Completed' },
+];
+
+/** Net follows the ledger rule the rest of the console applies: gross, less discounts, plus tax. */
+const netOf = (row: ExportRow) => row.gross - row.discounts + row.tax;
+
+const sumOf = (pick: (row: ExportRow) => number) => EXPORT_ROWS.reduce((acc, row) => acc + pick(row), 0);
+
+const EXPORT_TOTALS = {
+  gross: sumOf((row) => row.gross),
+  discounts: sumOf((row) => row.discounts),
+  tax: sumOf((row) => row.tax),
+  net: sumOf(netOf),
+};
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/**
+ * The window the compiled rows actually cover, read off their own dates. A picker can ask for a wider range than the
+ * extract fills, so an artifact is filed under the days it contains rather than under whatever was selected.
+ */
+const DATA_RANGE = (() => {
+  const days = EXPORT_ROWS.map((row) => row.date).sort();
+  const label = (d: string) => `${Number(d.slice(8))} ${MONTHS[Number(d.slice(5, 7)) - 1]} ${d.slice(0, 4)}`;
+  const [first, last] = [days[0], days[days.length - 1]];
+  return first.slice(0, 7) === last.slice(0, 7)
+    ? `${Number(first.slice(8))} - ${label(last)}`
+    : `${label(first)} - ${label(last)}`;
+})();
+
+/** Fixed-point amount for file payloads - locale separators must not leak into a CSV cell or a printed column. */
+const amount = (value: number) => value.toFixed(2);
+
+/** Reformat a date input's 'MM/DD/YYYY' as '01 Aug 2024' for the on-screen period rows. */
+const prettyDate = (value: string) => {
+  const [month, day, year] = value.split('/');
+  return `${day} ${MONTHS[Number(month) - 1]} ${year}`;
+};
+
+/** Thousands-separated amount for the screen, where the separators are what makes a five-figure total readable. */
+const lkr = (value: number) =>
+  `LKR ${value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+/** CSV text: header row plus one line per transaction. Only the Report column tracks the live selection. */
+const buildCsv = (reportTitle: string) =>
+  [
+    EXPORT_HEADERS.join(','),
+    ...EXPORT_ROWS.map((row) =>
+      [
+        reportTitle,
+        row.recordId,
+        row.date,
+        row.channel,
+        row.category,
+        amount(row.gross),
+        amount(row.discounts),
+        amount(row.tax),
+        amount(netOf(row)),
+        row.status,
+      ].join(','),
+    ),
+  ].join('\r\n');
+
+/** Pad to a fixed column so the printed page lines up as a table in Helvetica's monospaced-ish widths. */
+const pad = (text: string, width: number) => (text.length >= width ? text : text + ' '.repeat(width - text.length));
+
+/**
+ * PDF body lines, in the order the writer prints them. Written as ASCII on purpose: the PDF writer folds any other
+ * glyph to a space, so the brand appears as 'Aethos' here while the screen keeps its accented mark.
+ */
+const buildPdfLines = (reportTitle: string, period: string, scope: string): string[] => [
+  `Report: ${reportTitle}`,
+  `Period requested: ${period}`,
+  `Days the rows cover: ${DATA_RANGE}`,
+  `Compiled by: ${OPERATOR.name} (${OPERATOR.clearance})`,
+  `Account: ${OPERATOR.email}`,
+  `Origin: ${OPERATOR.node} ${OPERATOR.nodeCode}, ${OPERATOR.origin}`,
+  '',
+  `Population in scope: ${scope}`,
+  `Rows in this artifact: ${EXPORT_ROWS.length}`,
+  '',
+  `Gross sales   LKR ${amount(EXPORT_TOTALS.gross)}`,
+  `Discounts     LKR ${amount(EXPORT_TOTALS.discounts)}`,
+  `Tax and VAT   LKR ${amount(EXPORT_TOTALS.tax)}`,
+  `Net revenue   LKR ${amount(EXPORT_TOTALS.net)}`,
+  '',
+  pad('RECORD', 12) + pad('DATE', 12) + pad('CHANNEL', 20) + pad('GROSS', 11) + pad('DISC', 9) + pad('TAX', 9) + pad('NET', 11) + 'STATUS',
+  ...EXPORT_ROWS.map((row) =>
+    pad(row.recordId, 12) +
+    pad(row.date, 12) +
+    pad(row.channel, 20) +
+    pad(amount(row.gross), 11) +
+    pad(amount(row.discounts), 9) +
+    pad(amount(row.tax), 9) +
+    pad(amount(netOf(row)), 11) +
+    row.status,
+  ),
+];
 
 // ------------------------------------------------------------------ screen body
 
@@ -89,36 +241,77 @@ export default function Reports({
   // Automation form state
   // Defaults match the pre-filled schedule modal; saving only raises a toast, nothing is persisted.
   const [scheduleFrequency, setScheduleFrequency] = useState('Weekly');
-  const [scheduleEmail, setScheduleEmail] = useState(
-    'alex.chen@allinone-commerce.internal'
+  const [scheduleEmail, setScheduleEmail] = useState<string>(
+    OPERATOR.email
   );
   const [scheduleFormat, setScheduleFormat] = useState<'CSV' | 'PDF'>('CSV');
 
-  // Recent downloads list matching Reports_ed5992af.png
-  // Seed artifacts; each export handler prepends to this list, so the newest download sits on top.
-  const [recentDownloads, setRecentDownloads] = useState<RecentDownloadItem[]>([
+  // Everything the console knows has been compiled. The Recent Downloads card shows the five newest, while Export
+  // History and View All read the whole list, so all three surfaces describe the same set of files.
+  // The seeds are archive references: names and dates carried over from earlier sessions, with no bytes left to serve.
+  const [artifacts, setArtifacts] = useState<Artifact[]>([
     {
       id: '1',
       name: 'Sales_Aug2024.pdf',
-      size: '2.4 MB',
-      time: '2h ago',
-      type: 'pdf',
+      kind: 'pdf',
+      range: '01 - 31 Aug 2024',
+      when: '2h ago',
+      bytes: null,
     },
     {
       id: '2',
       name: 'Inventory_Valuation.csv',
-      size: '840 KB',
-      time: 'Yesterday',
-      type: 'csv',
+      kind: 'csv',
+      range: '01 - 30 Aug 2024',
+      when: 'Yesterday',
+      bytes: null,
     },
     {
       id: '3',
       name: 'Tax_Reconciliation.csv',
-      size: '1.1 MB',
-      time: '28 Aug',
-      type: 'csv',
+      kind: 'csv',
+      range: '01 - 28 Aug 2024',
+      when: '28 Aug',
+      bytes: null,
+    },
+    {
+      id: '4',
+      name: 'Fulfillment_SLA_July.pdf',
+      kind: 'pdf',
+      range: '01 - 31 Jul 2024',
+      when: '01 Aug',
+      bytes: null,
+    },
+    {
+      id: '5',
+      name: 'Fulfillment_Q2_Summary.pdf',
+      kind: 'pdf',
+      range: '01 Apr - 30 Jun 2024',
+      when: '12 Aug',
+      bytes: null,
+    },
+    {
+      id: '6',
+      name: 'Customer_Cohorts_2024.csv',
+      kind: 'csv',
+      range: '01 Jan - 31 Jul 2024',
+      when: '02 Aug',
+      bytes: null,
+    },
+    {
+      id: '7',
+      name: 'General_Ledger_Annual.csv',
+      kind: 'csv',
+      range: '01 Jan - 31 Dec 2023',
+      when: '24 Jul',
+      bytes: null,
     },
   ]);
+  // The PDF this session compiled but has not necessarily saved yet: its bytes, filename and digest, read by the
+  // preview modal. Compiling never touches the artifact list - only writing it to disk does.
+  const [compiledPdf, setCompiledPdf] = useState<
+    null | { name: string; blob: Blob; digest: string | null }
+  >(null);
 
   // Report type definitions matching the 6 cards in Reports_ed5992af.png
   // Static descriptor per card: id keys the selection, icon is the lucide component rendered by the tile, and
@@ -209,149 +402,103 @@ export default function Reports({
     }
   };
 
-  // Trigger real CSV generation & browser download
+  // ------------------------------------------------------------------ export handlers
+
+  /** Both formats share one filename rule: the report title with underscores, then the mock's Aug 2024 snapshot. */
+  const exportName = (ext: 'csv' | 'pdf') =>
+    `${currentReportMeta.title.replace(/\s+/g, '_')}_Aug2024.${ext}`;
+
+  /**
+   * File a compiled artifact under the window its rows actually cover. Recent Downloads, View All and Export History
+   * all read this one list, so a saved file shows up on every surface at once.
+   */
+  const recordArtifact = (item: { name: string; kind: 'pdf' | 'csv'; blob: Blob }) =>
+    setArtifacts((prev) => [
+      {
+        id: `${Date.now()}-${prev.length}`,
+        name: item.name,
+        kind: item.kind,
+        range: DATA_RANGE,
+        when: 'Just now',
+        bytes: item.blob,
+      },
+      ...prev,
+    ]);
+
+  // Compile the CSV into a real Blob and hand it to the browser through the console's shared anchor saver.
   const handleDownloadCSV = () => {
     setIsCompiling(true);
     // The delay only stands in for a compile pass; the payload below is assembled synchronously afterwards.
     setTimeout(() => {
       setIsCompiling(false);
 
-      // Build real CSV content
-      // Column order of the emitted file; amounts stay as fixed-point strings so no locale formatting leaks in.
-      const headers = [
-        'Report',
-        'Record ID',
-        'Date',
-        'Channel',
-        'Category',
-        'Gross Sales (LKR)',
-        'Discounts (LKR)',
-        'Tax & VAT (LKR)',
-        'Net Revenue (LKR)',
-        'Status',
-      ];
+      const blob = new Blob([buildCsv(currentReportMeta.title)], {
+        type: 'text/csv;charset=utf-8',
+      });
+      const name = exportName('csv');
+      download(name, blob);
+      recordArtifact({ name, kind: 'csv', blob });
 
-      // Five hard-coded transactions: only the leading Report column follows the selection, the dates,
-      // channels and amounts ignore both the chosen type and the chosen range.
-      const sampleRows = [
-        [
-          currentReportMeta.title,
-          'ORD-98210',
-          '2024-08-30',
-          'Direct Storefront',
-          'Electronics & Wearables',
-          '14200.00',
-          '500.00',
-          '1200.00',
-          '14900.00',
-          'Completed',
-        ],
-        [
-          currentReportMeta.title,
-          'ORD-98211',
-          '2024-08-29',
-          'Mobile App',
-          'Beauty & Fragrance',
-          '8231.00',
-          '200.00',
-          '658.00',
-          '8689.00',
-          'Completed',
-        ],
-        [
-          currentReportMeta.title,
-          'ORD-98212',
-          '2024-08-28',
-          'Wholesale & B2B',
-          'Home & Living',
-          '18900.00',
-          '1200.00',
-          '1512.00',
-          '19212.00',
-          'Settled',
-        ],
-        [
-          currentReportMeta.title,
-          'ORD-98213',
-          '2024-08-27',
-          'Direct Storefront',
-          'Groceries & Pantry',
-          '4500.00',
-          '0.00',
-          '360.00',
-          '4860.00',
-          'Completed',
-        ],
-        [
-          currentReportMeta.title,
-          'ORD-98214',
-          '2024-08-26',
-          'Direct Storefront',
-          'Fashion & Apparel',
-          '11200.00',
-          '800.00',
-          '896.00',
-          '11296.00',
-          'Completed',
-        ],
-      ];
-
-      // Header row plus the comma-joined data rows, handed to the browser as a data: URI (no Blob needed).
-      const csvContent =
-        'data:text/csv;charset=utf-8,' +
-        [headers.join(','), ...sampleRows.map((e) => e.join(','))].join('\n');
-
-      // Download is fired by clicking a throwaway <a download> that is appended and removed in the same tick.
-      const encodedUri = encodeURI(csvContent);
-      const link = document.createElement('a');
-      const filename = `${currentReportMeta.title.replace(/\s+/g, '_')}_Aug2024.csv`;
-      link.setAttribute('href', encodedUri);
-      link.setAttribute('download', filename);
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-
-      // Add to recent downloads
-      // Timestamp doubles as the row id; the size string is fixed mock text. slice(0, 4) keeps the card at five rows.
-      const newDownload: RecentDownloadItem = {
-        id: Date.now().toString(),
-        name: filename,
-        size: '1.4 MB',
-        time: 'Just now',
-        type: 'csv',
-      };
-      setRecentDownloads((prev) => [newDownload, ...prev.slice(0, 4)]);
-
-      showToast(`${currentReportMeta.title} CSV compiled and downloaded.`);
+      showToast(
+        `${currentReportMeta.title} CSV compiled and downloaded (${sizeOf(blob.size)}).`
+      );
     }, 700);
   };
 
-  // Trigger PDF Generation / Preview
-  // No bytes are produced here: the compile delay just opens the branded preview modal, whose own buttons stand in
-  // for saving. The list entry reuses the CSV filename rules with a .pdf suffix and a fixed size.
+  // Compile a genuine PDF
+  // The writer produces the bytes and SubtleCrypto hashes exactly those bytes, so the branded preview can quote the
+  // totals, weight and digest of the artifact it is holding. Nothing is listed as downloaded until the file is saved.
   const handleDownloadPDF = () => {
     setIsCompiling(true);
     setTimeout(() => {
-      setIsCompiling(false);
-      setPdfPreviewModalOpen(true);
-
-      const filename = `${currentReportMeta.title.replace(/\s+/g, '_')}_Aug2024.pdf`;
-      const newDownload: RecentDownloadItem = {
-        id: Date.now().toString(),
-        name: filename,
-        size: '2.8 MB',
-        time: 'Just now',
-        type: 'pdf',
-      };
-      setRecentDownloads((prev) => [newDownload, ...prev.slice(0, 4)]);
-
-      showToast(`${currentReportMeta.title} PDF ready for download.`);
+      const blob = buildPdf(
+        `Aethos - ${currentReportMeta.title}`,
+        buildPdfLines(
+          currentReportMeta.title,
+          dateRangeSummary,
+          currentReportMeta.recordsCount
+        )
+      );
+      void digestOf(blob).then((digest) => {
+        setCompiledPdf({ name: exportName('pdf'), blob, digest });
+        setIsCompiling(false);
+        setPdfPreviewModalOpen(true);
+        showToast(
+          `${currentReportMeta.title} PDF compiled (${sizeOf(blob.size)}). Review it, then save.`
+        );
+      });
     }, 700);
   };
 
-  // Archived artifacts are never re-fetched; re-downloading a row only confirms through the toast.
-  const handleDownloadFile = (file: RecentDownloadItem) => {
-    showToast(`Downloading archived ${file.name}...`);
+  /** The preview's commit button: writes the compiled bytes, and only then files the artifact as downloaded. */
+  const handleSavePdf = () => {
+    if (!compiledPdf) return;
+    download(compiledPdf.name, compiledPdf.blob);
+    recordArtifact({ name: compiledPdf.name, kind: 'pdf', blob: compiledPdf.blob });
+    setPdfPreviewModalOpen(false);
+    showToast(`${compiledPdf.name} saved (${sizeOf(compiledPdf.blob.size)}).`);
+  };
+
+  /**
+   * Print action: opens the compiled artifact in its own tab, where the browser's print command acts on the real file.
+   * Printing the app markup instead would put a restyled screenshot on paper and still call it the report.
+   */
+  const handlePrintPdf = () => {
+    if (!compiledPdf) return;
+    const url = URL.createObjectURL(compiledPdf.blob);
+    window.open(url, '_blank', 'noopener');
+    // The new tab claims the URL on open; the revoke waits long enough that a slow renderer cannot miss it.
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  };
+
+  /**
+   * Re-save an artifact from the download lists. Only files this session compiled have contents in memory; archived
+   * references are rendered disabled, so this never runs without bytes to write.
+   */
+  const handleDownloadFile = (item: Artifact) => {
+    if (!item.bytes) return;
+    download(item.name, item.bytes);
+    showToast(`${item.name} re-saved from this session's compiled copy.`);
   };
 
   // Submit handler for the automation form; preventDefault stops the mock page from reloading.
@@ -604,9 +751,9 @@ export default function Reports({
 
               <div className="flex items-center justify-between">
                 <span className="text-slate-500">Period</span>
-                {/* Hard-coded to the Aug snapshot - unlike Type and Includes this tile ignores datePreset. */}
+                {/* Reads the two date inputs, so a preset or a typed range moves this row with them. */}
                 <span className="font-semibold text-slate-900">
-                  01 - 31 Aug 2024
+                  {prettyDate(startDate)} - {prettyDate(endDate)}
                 </span>
               </div>
 
@@ -653,7 +800,8 @@ export default function Reports({
             </div>
 
             <div className="divide-y divide-slate-100">
-              {recentDownloads.map((item) => (
+              {/* The five newest entries of the one artifact list every surface shares. */}
+              {artifacts.slice(0, 5).map((item) => (
                 <div
                   key={item.id}
                   className="py-3 first:pt-0 last:pb-0 flex items-center justify-between group"
@@ -663,15 +811,22 @@ export default function Reports({
                       {item.name}
                     </div>
                     <div className="text-[11px] text-slate-400 mt-0.5">
-                      {item.size} · {item.time}
+                      {artifactSize(item)} · {item.when}
                     </div>
                   </div>
 
+                  {/* Archive references carried in from earlier sessions have no bytes in this console, so the
+                      control that cannot write a file is rendered disabled rather than faking a download. */}
                   <button
                     type="button"
+                    disabled={!item.bytes}
                     onClick={() => handleDownloadFile(item)}
-                    title={`Download ${item.name}`}
-                    className="p-1.5 rounded-lg text-slate-400 hover:text-[#094777] hover:bg-slate-100 transition-colors cursor-pointer"
+                    title={
+                      item.bytes
+                        ? `Re-save ${item.name}`
+                        : `${item.name} was compiled before this session - no bytes on hand. Recompile it from the builder.`
+                    }
+                    className="p-1.5 rounded-lg text-slate-400 hover:text-[#094777] hover:bg-slate-100 transition-colors cursor-pointer disabled:opacity-35 disabled:hover:bg-transparent disabled:hover:text-slate-400 disabled:cursor-not-allowed"
                   >
                     <Download className="w-4 h-4" />
                   </button>
@@ -691,8 +846,9 @@ export default function Reports({
           onClose={() => setExportHistoryModalOpen(false)}
           width="max-w-2xl"
         >
-            <div className="overflow-x-auto border border-slate-100 rounded-xl">
-              {/* History rows are a fixture inlined in the map below; only the Download action is wired (to a toast). */}
+            <div className="overflow-auto max-h-96 border border-slate-100 rounded-xl">
+              {/* Every row is a real entry of the shared artifact list, so files compiled in this session appear
+                  here as soon as they are saved. */}
               <table className={T.table}>
                 <thead className={T.thead}>
                   <tr className={T.headRow}>
@@ -704,66 +860,52 @@ export default function Reports({
                   </tr>
                 </thead>
                 <tbody className={T.tbody}>
-                  {[
-                    {
-                      name: 'Sales_Aug2024.pdf',
-                      range: '01 - 31 Aug 2024',
-                      format: 'PDF',
-                      status: 'Ready',
-                      time: '2h ago',
-                    },
-                    {
-                      name: 'Inventory_Valuation.csv',
-                      range: '01 - 30 Aug 2024',
-                      format: 'CSV',
-                      status: 'Ready',
-                      time: 'Yesterday',
-                    },
-                    {
-                      name: 'Tax_Reconciliation.csv',
-                      range: '01 - 28 Aug 2024',
-                      format: 'CSV',
-                      status: 'Ready',
-                      time: '28 Aug',
-                    },
-                    {
-                      name: 'Fulfillment_SLA_July.pdf',
-                      range: '01 - 31 Jul 2024',
-                      format: 'PDF',
-                      status: 'Archived',
-                      time: '01 Aug',
-                    },
-                  ].map((row, idx) => (
-                    <tr key={idx} className={T.row}>
+                  {artifacts.map((item) => (
+                    <tr key={item.id} className={T.row}>
                       <td className={`${T.td} font-semibold text-slate-900`}>
-                        {row.name}
+                        <div>{item.name}</div>
+                        <div className="text-[11px] font-normal text-slate-400 mt-0.5">
+                          {artifactSize(item)} · {item.when}
+                        </div>
                       </td>
-                      <td className={T.td}>{row.range}</td>
+                      <td className={T.td}>{item.range}</td>
                       <td className={T.td}>
                         <span
                           className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                            row.format === 'PDF'
+                            item.kind === 'pdf'
                               ? 'bg-rose-50 text-rose-700'
                               : 'bg-emerald-50 text-emerald-700'
                           }`}
                         >
-                          {row.format}
+                          {item.kind.toUpperCase()}
                         </span>
                       </td>
                       <td className={T.td}>
-                        {/* Style is fixed to the emerald ready pill, so the Archived row reads as ready too. */}
-                        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-600">
-                          <Check className="w-3 h-3" />
-                          <span>{row.status}</span>
+                        {/* Style follows the real state: bytes on hand read as ready, name-only records as archived. */}
+                        <span
+                          className={`inline-flex items-center gap-1 text-[11px] font-medium ${
+                            item.bytes ? 'text-emerald-600' : 'text-slate-400'
+                          }`}
+                        >
+                          {item.bytes ? (
+                            <Check className="w-3 h-3" />
+                          ) : (
+                            <Archive className="w-3 h-3" />
+                          )}
+                          <span>{item.bytes ? 'Ready' : 'Archived'}</span>
                         </span>
                       </td>
                       <td className={T.tdTrail}>
                         <button
                           type="button"
-                          onClick={() => {
-                            showToast(`Downloading ${row.name}...`);
-                          }}
-                          className="text-[#094777] hover:underline font-semibold text-xs cursor-pointer"
+                          disabled={!item.bytes}
+                          onClick={() => handleDownloadFile(item)}
+                          title={
+                            item.bytes
+                              ? `Re-save ${item.name}`
+                              : 'Compiled in an earlier session - this console kept the record, not the file'
+                          }
+                          className="text-[#094777] hover:underline font-semibold text-xs cursor-pointer disabled:text-slate-300 disabled:no-underline disabled:cursor-not-allowed"
                         >
                           Download
                         </button>
@@ -885,31 +1027,8 @@ export default function Reports({
           width="max-w-lg"
         >
             <div className="divide-y divide-slate-100 max-h-72 overflow-y-auto pr-1">
-              {/* Live list merged with three archived fixtures, so this modal is always fuller than the card. */}
-              {[
-                ...recentDownloads,
-                {
-                  id: '4',
-                  name: 'Fulfillment_Q2_Summary.pdf',
-                  size: '3.1 MB',
-                  time: '12 Aug',
-                  type: 'pdf' as const,
-                },
-                {
-                  id: '5',
-                  name: 'Customer_Cohorts_2024.csv',
-                  size: '4.6 MB',
-                  time: '02 Aug',
-                  type: 'csv' as const,
-                },
-                {
-                  id: '6',
-                  name: 'General_Ledger_Annual.csv',
-                  size: '12.4 MB',
-                  time: '24 Jul',
-                  type: 'csv' as const,
-                },
-              ].map((item) => (
+              {/* The whole artifact list; the card beside it shows only the five newest of these. */}
+              {artifacts.map((item) => (
                 <div
                   key={item.id}
                   className="py-3 flex items-center justify-between group"
@@ -919,16 +1038,22 @@ export default function Reports({
                       {item.name}
                     </div>
                     <div className="text-[11px] text-slate-400">
-                      {item.size} · Generated {item.time}
+                      {artifactSize(item)} · Generated {item.when}
                     </div>
                   </div>
                   <button
                     type="button"
+                    disabled={!item.bytes}
                     onClick={() => handleDownloadFile(item)}
-                    className="px-3 py-1 bg-slate-100 hover:bg-[#094777] hover:text-white rounded-lg text-xs font-semibold text-slate-700 transition-colors cursor-pointer flex items-center gap-1.5"
+                    title={
+                      item.bytes
+                        ? `Re-save ${item.name}`
+                        : `${item.name} belongs to an earlier session - recompile it to get the file`
+                    }
+                    className="px-3 py-1 bg-slate-100 hover:bg-[#094777] hover:text-white rounded-lg text-xs font-semibold text-slate-700 transition-colors cursor-pointer disabled:bg-slate-50 disabled:text-slate-300 disabled:hover:bg-slate-50 disabled:cursor-not-allowed flex items-center gap-1.5"
                   >
                     <Download className="w-3.5 h-3.5" />
-                    <span>Download</span>
+                    <span>{item.bytes ? 'Download' : 'Archived'}</span>
                   </button>
                 </div>
               ))}
@@ -947,16 +1072,17 @@ export default function Reports({
       )}
 
       {/* ================= MODAL: PDF COMPILED PREVIEW ================= */}
-      {pdfPreviewModalOpen && (
+      {/* Opens only once real bytes exist: compile produces the blob, and these tiles report what is in it. */}
+      {pdfPreviewModalOpen && compiledPdf && (
         <Modal
           title="PDF Compilation Complete"
-          sub="Your official branded report is compiled and ready for print or archive."
+          sub={`${compiledPdf.name} · ${sizeOf(compiledPdf.blob.size)} — compiled and ready for print or archive.`}
           onClose={() => setPdfPreviewModalOpen(false)}
           width="max-w-2xl"
         >
-            {/* Document preview mock */}
+            {/* Document card: every figure below is summed from the compiled rows or hashed from the compiled bytes,
+                so the preview describes the file "Save PDF to Disk" is about to write. */}
             <div className="border border-slate-200 rounded-xl p-5 bg-slate-50 space-y-4">
-              {/* Title and period line track the live selection; the money tiles and the hash are fixed strings. */}
               <div className="flex items-center justify-between pb-3 border-b border-slate-200">
                 <div>
                   <div className="text-base font-bold text-slate-900">
@@ -964,6 +1090,9 @@ export default function Reports({
                   </div>
                   <div className="text-[11px] text-slate-500">
                     {currentReportMeta.title} • {dateRangeSummary}
+                  </div>
+                  <div className="text-[11px] text-slate-500">
+                    Rows inside cover {DATA_RANGE}
                   </div>
                 </div>
                 <span className="text-[10px] font-mono bg-white px-2 py-1 rounded border border-slate-200 text-slate-600">
@@ -976,40 +1105,45 @@ export default function Reports({
                   <div className="text-[10px] uppercase font-bold text-slate-400">
                     Gross Volume
                   </div>
-                  <div className="text-base font-bold text-slate-900 mt-0.5">
-                    LKR 111,050
+                  <div className="text-sm font-bold text-slate-900 mt-0.5">
+                    {lkr(EXPORT_TOTALS.gross)}
                   </div>
                 </div>
                 <div className="bg-white p-3 rounded-lg border border-slate-200/80">
                   <div className="text-[10px] uppercase font-bold text-slate-400">
-                    Total Records
+                    Net Revenue
                   </div>
-                  <div className="text-base font-bold text-[#094777] mt-0.5">
-                    {currentReportMeta.recordsCount}
+                  <div className="text-sm font-bold text-[#094777] mt-0.5">
+                    {lkr(EXPORT_TOTALS.net)}
                   </div>
                 </div>
                 <div className="bg-white p-3 rounded-lg border border-slate-200/80">
                   <div className="text-[10px] uppercase font-bold text-slate-400">
                     Tax / VAT
                   </div>
-                  <div className="text-base font-bold text-slate-900 mt-0.5">
-                    LKR 10,240
+                  <div className="text-sm font-bold text-slate-900 mt-0.5">
+                    {lkr(EXPORT_TOTALS.tax)}
                   </div>
                 </div>
               </div>
 
+              {/* The extract this artifact really holds, stated against the population the catalog card claims. */}
+              <div className="text-[11px] text-slate-500">
+                {EXPORT_ROWS.length} rows compiled from a {currentReportMeta.recordsCount}{' '}
+                population, after {lkr(EXPORT_TOTALS.discounts)} of discounts.
+              </div>
+
               <div className="text-[11px] text-slate-500 italic">
-                Compiled with cryptographic verification stamp: SHA256: 7f8a...3b2c
+                {compiledPdf.digest
+                  ? `Compiled with cryptographic verification stamp: SHA256: ${compiledPdf.digest.slice(0, 8)}...${compiledPdf.digest.slice(-8)}`
+                  : 'No verification stamp - this browser context exposes no SubtleCrypto, so nothing was hashed.'}
               </div>
             </div>
 
             <div className="mt-5 flex items-center justify-between">
               <button
                 type="button"
-                onClick={() => {
-                  // Prints the live modal markup through the browser - no compiled PDF sits behind this card.
-                  window.print();
-                }}
+                onClick={handlePrintPdf}
                 className="text-xs text-slate-600 hover:text-slate-900 font-semibold cursor-pointer"
               >
                 Print Document
@@ -1024,10 +1158,7 @@ export default function Reports({
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    setPdfPreviewModalOpen(false);
-                    showToast(`${currentReportMeta.title} PDF downloaded.`);
-                  }}
+                  onClick={handleSavePdf}
                   className="px-5 py-2 bg-[#094777] text-white text-xs font-semibold rounded-xl hover:bg-[#07385e] shadow-xs cursor-pointer flex items-center gap-1.5"
                 >
                   <Download className="w-3.5 h-3.5" />

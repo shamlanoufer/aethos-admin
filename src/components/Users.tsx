@@ -23,6 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  Avatar,
   BulkBar,
   BulkButton,
   CancelButton,
@@ -55,6 +56,7 @@ import {
   joinedWindows,
   lastOrderLabel,
   nextUserId,
+  photoOf,
   segmentsOf,
   statusOptions,
   tierFilter,
@@ -508,7 +510,19 @@ export default function Users({ showToast, onOpenOrder }: Props) {
                     </td>
                     <td className={T.td}>
                       <span className="flex items-start gap-2.5">
-                        <span className={`w-8 h-8 rounded-full text-[10px] font-bold flex items-center justify-center shrink-0 ${toneFor(u.id)}`}>{initialsOf(u.name)}</span>
+                        {/* The disc is a second way into the account, matching the name link beside it. */}
+                        <Avatar
+                          src={photoOf(u)}
+                          initials={initialsOf(u.name)}
+                          tone={toneFor(u.id)}
+                          box="w-8 h-8 text-[10px]"
+                          name={u.name}
+                          onClick={() => {
+                            setActiveId(u.id);
+                            setView('detail');
+                          }}
+                          title={`Open the profile for ${u.name}`}
+                        />
                         <span className="min-w-0">
                           <span className="flex items-center gap-1.5">
                             <button onClick={() => { setActiveId(u.id); setView('detail'); }} className="text-xs font-bold text-slate-900 hover:underline cursor-pointer truncate max-w-[170px]">

@@ -29,6 +29,7 @@ import {
 } from 'lucide-react';
 import { CancelButton, Chip, Modal, ModalFoot, Switch, T } from './ui';
 import { BODY, CheckTile, Field, GreySelect, GREY_INPUT, HINT, NAVY_BTN, ROSE_BTN, type LogEvent, Meter, TileKV, WHITE_BTN } from './SettingsKit';
+import { buildPdf, download } from './pdfKit';
 import {
   ACCESS_LEVELS,
   GEO_REGIONS,
@@ -57,44 +58,8 @@ interface SecurityPanelProps {
 }
 
 // ------------------------------------------------------------------ report export
-
-/**
- * A genuine single-page PDF. A text-only page needs five objects and a byte-accurate xref table, which is cheaper
- * to write once than to pull a PDF library into the bundle for one button.
- */
-const buildPdf = (title: string, lines: string[]): Blob => {
-  const esc = (s: string) => s.replace(/[\\()]/g, (c) => `\\${c}`).replace(/[^\x20-\x7e]/g, ' ');
-  const content = ['BT', '/F1 13 Tf', '54 790 Td', '16 TL', `(${esc(title)}) Tj`, '/F1 9 Tf', ...lines.map((l) => `T* (${esc(l)}) Tj`), 'ET'].join('\n');
-  const objs = [
-    '<< /Type /Catalog /Pages 2 0 R >>',
-    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
-    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>',
-    `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
-  ];
-  let pdf = '%PDF-1.4\n';
-  const offsets: number[] = [];
-  objs.forEach((o, i) => {
-    offsets.push(pdf.length);
-    pdf += `${i + 1} 0 obj\n${o}\nendobj\n`;
-  });
-  const xref = pdf.length;
-  pdf += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n`;
-  offsets.forEach((o) => {
-    pdf += `${String(o).padStart(10, '0')} 00000 n \n`;
-  });
-  pdf += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`;
-  return new Blob([pdf], { type: 'application/pdf' });
-};
-
-const download = (name: string, blob: Blob) => {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = name;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 4000);
-};
+// The PDF writer and the anchor saver live in pdfKit.ts so every "(PDF)" button in the console
+// produces real bytes from the same code path.
 
 // ------------------------------------------------------------------ CIDR editor
 

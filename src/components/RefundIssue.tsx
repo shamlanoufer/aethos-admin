@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { CheckRow, PageHeader, T } from './ui';
 import { useCrumbs } from './Crumbs';
+import { ACTOR, OPERATOR } from './operator';
 import { seed, type Order } from './ordersData';
 import {
   BASE_TS,
@@ -281,7 +282,9 @@ export default function RefundIssue({ showToast, nextId, nextRma, onCancel, onCo
       orderShipping,
       risk,
       chargebacks,
-      operator: needsDual ? 'Sarah J.' : 'Marcus George',
+      // This session raises the claim whoever later counter-signs it; a claim above the dual-approval floor shows
+      // that it is still waiting by sitting in 'pending' (the status above), not by naming a different raiser.
+      operator: OPERATOR.name,
       note: internal.trim() || REASONS[reason].label,
     };
     onCommit(refund, kind);
@@ -745,7 +748,7 @@ export default function RefundIssue({ showToast, nextId, nextRma, onCancel, onCo
                 title="Dual-Approval Threshold Check"
                 body={
                   needsDual
-                    ? `Amount > ${fmtLkr2(DUAL_APPROVAL_LKR)} requires Super Admin clearance. Current session signed as Sarah J. (Active).`
+                    ? `Amount > ${fmtLkr2(DUAL_APPROVAL_LKR)} requires a second Super Admin counter-signature. This session is signed as ${ACTOR}; the second signature has to come from a different clearance holder.`
                     : `Within single-operator authority up to ${fmtLkr2(DUAL_APPROVAL_LKR)}.`
                 }
               />

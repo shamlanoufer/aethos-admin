@@ -52,6 +52,7 @@ import {
   utcNow,
 } from './inventoryData';
 import { CheckRow, EmptyRow, Pager, PerPage, T } from './ui';
+import { OPERATOR } from './operator';
 
 // ------------------------------------------------------------------ props, local record types and page sizes
 
@@ -690,7 +691,7 @@ export default function Inventory({ showToast }: Props) {
                         name: file.name,
                         meta: `${
                           file.size >= 1048576 ? `${(file.size / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(file.size / 1024))} KB`
-                        } • Uploaded by Marcus G.`,
+                        } • Uploaded by ${OPERATOR.short}`,
                       });
                       showToast(`${file.name} attached to the write-off evidence chain.`);
                     }}

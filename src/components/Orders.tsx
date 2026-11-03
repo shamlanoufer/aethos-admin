@@ -56,6 +56,7 @@ import {
 } from './ordersData';
 import { BulkBar, BulkButton, CheckRow, EmptyRow, Modal, PageHeader, Pager, PerPage, T } from './ui';
 import { useCrumbs } from './Crumbs';
+import { ACTOR, OPERATOR } from './operator';
 
 // ------------------------------------------------------------------ component contract and list constants
 
@@ -201,8 +202,8 @@ export default function Orders({ showToast, focusOrderId, onFocusHandled }: Prop
             id: `${o.id}-av-${o.audit.length + 1}`,
             title: `Status Changed: ${STATUS_META[from].label} → ${STATUS_META[to].label}`,
             actor: payload.note
-              ? `Marcus George (Super Admin via Console) · ${payload.note.slice(0, 64)}`
-              : 'Marcus George (Super Admin via Console)',
+              ? `${ACTOR} via Console · ${payload.note.slice(0, 64)}`
+              : `${ACTOR} via Console`,
             time: utcStamp(Date.now()),
             tone: 'navy' as const,
           },
@@ -219,8 +220,9 @@ export default function Orders({ showToast, focusOrderId, onFocusHandled }: Prop
         if (payload.restock) {
           events.unshift({
             id: `${o.id}-ar-${o.audit.length + 1}`,
-            title: `Inventory Restocked (${o.items} SKUs)`,
-            actor: `Returns Gateway · released back to ${o.hub} sellable pool`,
+            title: `Inventory Restock Queued (${o.items} SKUs)`,
+            // The order ledger can only record the instruction it sent; the sellable pool is another system's count.
+            actor: `Returns Gateway · release to ${o.hub} sellable pool queued`,
             time: utcStamp(Date.now() + 2),
             tone: 'emerald' as const,
           });
@@ -258,7 +260,7 @@ export default function Orders({ showToast, focusOrderId, onFocusHandled }: Prop
 
     showToast(
       `${ids.length === 1 ? affected[0].num : `${ids.length} orders`} → ${STATUS_META[to].label}${
-        payload.restock ? ' · SKUs restocked' : ''
+        payload.restock ? ' · restock queued' : ''
       }${payload.notify ? ' · customer notified' : ''}`
     );
   };
@@ -269,16 +271,9 @@ export default function Orders({ showToast, focusOrderId, onFocusHandled }: Prop
     setSelected([]);
   };
 
-  // Opens the transition modal for the current selection, falling back to the first row when nothing is checked.
-  const bulkStatus = () => {
-    const ids = selected.length > 0 ? selected : pageRows.slice(0, 1).map((o) => o.id);
-    if (ids.length === 0) {
-      showToast('No orders on this page to transition.');
-      return;
-    }
-    if (selected.length === 0) setSelected(ids);
-    setStatusFor(ids);
-  };
+  // Opens the transition panel for the checked rows only. Both entry points guarantee a non-empty selection: this
+  // toolbar button stays disabled until a row is ticked, and the bulk bar below only renders when rows are.
+  const bulkStatus = () => setStatusFor(selected);
 
   // A refund needs a legal path to 'refunded'; when the source cannot go straight there it auto-chains through 'cancelled'.
   const refund = (order: Order, amount: number, reason: string, restock: boolean) => {
@@ -307,9 +302,9 @@ export default function Orders({ showToast, focusOrderId, onFocusHandled }: Prop
                 ...o.notes,
                 {
                   id: `${o.id}-n${o.notes.length + 1}-${Date.now()}`,
-                  author: 'Marcus George',
-                  role: 'Super Admin',
-                  initials: 'MG',
+                  author: OPERATOR.name,
+                  role: OPERATOR.clearance,
+                  initials: OPERATOR.initials,
                   time: `Today at ${new Date().toISOString().slice(11, 16)} UTC`,
                   body,
                 },
@@ -431,12 +426,20 @@ export default function Orders({ showToast, focusOrderId, onFocusHandled }: Prop
         </div>
 
         <div className="mt-3 flex justify-end">
+          {/* A status change always names its target rows, so this control waits for a ticked selection rather than
+              assuming one. The hint carries the reason, matching how the rest of the console explains a locked button. */}
           <button
             onClick={bulkStatus}
-            className="px-4 py-2 bg-[#094777] hover:bg-[#07385e] text-white text-xs font-bold rounded-lg cursor-pointer transition-colors flex items-center gap-2"
+            disabled={selected.length === 0}
+            title={
+              selected.length === 0
+                ? 'Tick one or more order rows below to enable this'
+                : `Change status for ${selected.length} selected order${selected.length === 1 ? '' : 's'}`
+            }
+            className="px-4 py-2 bg-[#094777] hover:bg-[#07385e] text-white text-xs font-bold rounded-lg cursor-pointer transition-colors flex items-center gap-2 disabled:bg-slate-200 disabled:text-slate-400 disabled:cursor-not-allowed disabled:hover:bg-slate-200"
           >
             <RotateCcw className="w-3.5 h-3.5" />
-            Change Status
+            Change Status{selected.length > 0 ? ` (${selected.length})` : ''}
           </button>
         </div>
 
@@ -679,12 +682,14 @@ function TransitionPanel({
   showToast: (msg: string) => void;
   inline?: boolean;
 }) {
-  // Panel state: the target defaults to the first legal transition; a single-order selection prefills and
-  // auto-verifies its existing tracking number, while a bulk start begins unverified.
+  // Panel state: the target defaults to the first legal transition and a single-order selection prefills its existing
+  // tracking number, so a re-dispatch starts with the waybill on hand.
   const [to, setTo] = useState<OrderStatus | null>(legalTargets[0] ?? null);
   const [carrier, setCarrier] = useState(carrierOf(sources[0]?.carrier ?? 'DHL').code);
   const [tracking, setTracking] = useState(sources.length === 1 ? sources[0].tracking : '');
-  const [verified, setVerified] = useState(sources.length === 1);
+  // The number carries over; the lookup never does. 'verified' records only what Verify just established, so a repeat
+  // shipment has to re-check the waybill instead of reusing the previous dispatch's answer.
+  const [verified, setVerified] = useState(false);
   const [note, setNote] = useState('');
   const [restock, setRestock] = useState(false);
   const [notify, setNotify] = useState(true);

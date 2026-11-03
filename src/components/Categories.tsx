@@ -11,13 +11,10 @@ import {
   ChevronDown,
   GripVertical,
   Pencil,
-  Trash2,
   SlidersHorizontal,
   MoveVertical,
   ChevronsDownUp,
   ListTree,
-  ArrowUp,
-  TrendingUp,
   Package,
   Award,
   X,
@@ -146,6 +143,23 @@ function insertIntoTree(
   });
 }
 
+/** Every name in these nodes and in everything nested under them. */
+function subtreeNames(nodes: CategoryNode[]): Set<string> {
+  const names = new Set<string>();
+  const walk = (list: CategoryNode[]) =>
+    list.forEach((n) => {
+      names.add(n.name);
+      walk(n.children);
+    });
+  walk(nodes);
+  return names;
+}
+
+/** How many nodes in the tree - parents and children alike - have this storefront flag switched on. */
+function countFlag(nodes: CategoryNode[], flag: 'activeOnStore' | 'megamenu' | 'homepageShelf'): number {
+  return nodes.reduce((s, n) => s + (n[flag] ? 1 : 0) + countFlag(n.children, flag), 0);
+}
+
 /** Relocate `dragId` next to `targetId`: as a before/after sibling, or as its first child when mode === 'child'. */
 function moveInTree(
   nodes: CategoryNode[],
@@ -176,6 +190,8 @@ function moveInTree(
 // ---- seed data ----
 // Static taxonomy snapshot: fashion > bags > {tote, crossbody, duffels} is a full 3-tier branch,
 // while beauty and home are single-level roots. heroImage points at a bundled asset; heroFileName is its label.
+// Counts add up: a parent's is the sum of its children's (bags 34 = 11 + 13 + 10, fashion 84 = 34 + 26 + 24),
+// and a leaf's equals the rows initialProducts below lists under that sub-tier name.
 const initialTree: CategoryNode[] = [
   {
     id: 'fashion',
@@ -207,7 +223,7 @@ const initialTree: CategoryNode[] = [
             id: 'tote',
             name: 'Tote Bags',
             slug: 'tote-bags',
-            count: 18,
+            count: 11,
             description: 'Structured and soft totes in calfskin and canvas for daily carry.',
             heroImage: prodTote,
             heroFileName: 'tote-bags-hero.webp',
@@ -220,7 +236,7 @@ const initialTree: CategoryNode[] = [
             id: 'crossbody',
             name: 'Crossbody & Clutches',
             slug: 'crossbody-clutches',
-            count: 12,
+            count: 13,
             description: 'Compact silhouettes, evening clutches and hands-free crossbodies.',
             heroImage: prodPouch,
             heroFileName: 'crossbody-clutches-hero.webp',
@@ -233,7 +249,7 @@ const initialTree: CategoryNode[] = [
             id: 'duffels',
             name: 'Travel Duffels',
             slug: 'travel-duffels',
-            count: 4,
+            count: 10,
             description: 'Weekender duffels and cabin-ready carry-ons in waxed canvas.',
             heroImage: prodWeekender,
             heroFileName: 'travel-duffels-hero.webp',
@@ -429,11 +445,34 @@ export default function Categories({ showToast }: { showToast: (msg: string) => 
     return { total, active, maxDepth: treeDepth(tree) };
   }, [tree]);
 
-  // Fixed catalog ceiling minus the SKUs already mapped to a node.
-  const uncategorized = useMemo(() => 189 - totalCount(tree), [tree]);
-  function totalCount(nodes: CategoryNode[]): number {
-    return nodes.reduce((s, n) => s + n.count, 0);
-  }
+  // SKUs the taxonomy accounts for. A parent's count already contains its children's (Fashion 84 = Bags 34 +
+  // Footwear 26 + Accessories 24), so the catalog figure is the sum of the ROOT branches alone; adding every
+  // node together would bill each SKU once per ancestor.
+  const rootTotal = useMemo(() => tree.reduce((s, n) => s + n.count, 0), [tree]);
+
+  // Busiest root branch - the one 'TOP SHARE' is measured against.
+  const topBranch = useMemo(
+    () => tree.reduce<CategoryNode | undefined>((best, n) => (!best || n.count > best.count ? n : best), undefined),
+    [tree]
+  );
+
+  // The backlog this screen can actually see: listed SKUs whose sub-tier no longer names a live node. Deleting
+  // or renaming a branch orphans its rows, which is exactly what the delete dialog promises the operator.
+  const unmapped = useMemo(() => {
+    const names = subtreeNames(tree);
+    return products.filter((p) => !names.has(p.subTier)).length;
+  }, [tree, products]);
+
+  // Both figures are real per-node flags that the config panel toggles.
+  const megamenuBranches = useMemo(() => countFlag(tree, 'megamenu'), [tree]);
+  const shelfBranches = useMemo(() => countFlag(tree, 'homepageShelf'), [tree]);
+
+  // Listed rows sitting anywhere inside a branch. The node's own `count` is the branch's declared catalog size,
+  // which this screen cannot verify; this number is the part the operator can actually see orphaned.
+  const listedUnder = (node: CategoryNode) => {
+    const names = subtreeNames([node]);
+    return products.filter((p) => names.has(p.subTier)).length;
+  };
 
   // Chart rows: one bar per root branch, plus two hard-coded tier-2 rows when the 'bags' branch exists.
   const branchRows = useMemo(() => {
@@ -450,6 +489,9 @@ export default function Categories({ showToast }: { showToast: (msg: string) => 
     }
     return rows;
   }, [tree]);
+
+  // Widest bar in that list, so the chart and its 'Max:' caption read off one number instead of two.
+  const branchMax = branchRows.length > 0 ? Math.max(...branchRows.map((b) => b.count)) : 0;
 
   // ---------- tree ops ----------
   const handleDrop = (targetId: string, mode: 'before' | 'after' | 'child') => {
@@ -534,15 +576,18 @@ export default function Categories({ showToast }: { showToast: (msg: string) => 
     setModal(null);
   };
 
-  // Deleting a node detaches its whole subtree (no child guard); their SKUs fall into 'uncategorized'.
+  // Deleting a node detaches its whole subtree (no child guard). Listed SKUs in that subtree lose their node, so
+  // the toast counts the rows it just orphaned rather than quoting the branch's declared SKU count.
   const confirmDelete = () => {
     if (!modal || modal.mode !== 'delete') return;
     const node = findNode(tree, modal.id);
     if (!node) return;
+    const names = subtreeNames([node]);
+    const orphaned = products.filter((p) => names.has(p.subTier)).length;
     setTree((t) => removeFromTree(t, modal.id));
     // If the deleted subtree held the current selection, jump back to a stable root node.
     if (selectedId === modal.id || isDescendant(node, selectedId)) setSelectedId('fashion');
-    showToast(`Category "${node.name}" deleted. ${node.count} SKU(s) moved to uncategorized.`);
+    showToast(`Category "${node.name}" deleted · ${orphaned} listed SKU${orphaned === 1 ? '' : 's'} now uncategorized.`);
     setModal(null);
   };
 
@@ -585,13 +630,17 @@ export default function Categories({ showToast }: { showToast: (msg: string) => 
     showToast(`"${moved.name}" re-ranked to #${String(to + 1).padStart(2, '0')}.`);
   };
 
-  // Four summary cards above the split; most figures are static mocks, only the first reads live tree state.
+  // Four summary cards above the split. Every figure is summed from `tree` or `products`, so no card can
+  // disagree with the taxonomy sitting next to it - and no growth arrow claims a prior period this mock lacks.
   const kpis = [
-    { label: 'TOTAL CATEGORIES', value: `${stats.total} Active`, sub: `${tree.length} Root Nodes  ${stats.total - tree.length} Subcategories`, icon: FolderTree, iconBg: 'bg-blue-50 text-blue-600', trend: 'up' as const },
-    { label: 'CATALOG SKUs', value: '1,420 Assigned', sub: '98.4% categorization depth', icon: Package, iconBg: 'bg-emerald-50 text-emerald-600', trend: 'up' as const },
-    { label: 'TAXONOMY BACKLOG', value: '12 Items Pending', sub: '2.3%  Assign Now', icon: AlertTriangle, iconBg: 'bg-red-50 text-red-500', trend: 'down' as const, red: true },
-    { label: 'STOREFRONT SYNC', value: '6 Nav Headers', sub: 'Last pushed to CDN 4m ago', icon: Award, iconBg: 'bg-amber-50 text-amber-500', trend: null },
+    { label: 'TOTAL CATEGORIES', value: `${stats.active} Active`, sub: `${tree.length} Root Nodes  ${stats.total - tree.length} Subcategories`, icon: FolderTree, iconBg: 'bg-blue-50 text-blue-600' },
+    { label: 'CATALOG SKUs', value: `${rootTotal} Assigned`, sub: `Summed from the ${tree.length} root branches`, icon: Package, iconBg: 'bg-emerald-50 text-emerald-600' },
+    { label: 'TAXONOMY BACKLOG', value: `${unmapped} Items Pending`, sub: unmapped > 0 ? 'Sub-tier no longer exists · reassign these SKUs' : 'Every listed SKU maps to a live node', icon: AlertTriangle, iconBg: 'bg-red-50 text-red-500', red: true },
+    { label: 'STOREFRONT SYNC', value: `${tree.length} Nav Headers`, sub: `${megamenuBranches} on the megamenu · ${shelfBranches} on a homepage shelf`, icon: Award, iconBg: 'bg-amber-50 text-amber-500' },
   ];
+
+  // The branch the confirm dialog is about, resolved from the live tree so the dialog cannot describe a stale node.
+  const deleteTarget = modal?.mode === 'delete' ? findNode(tree, modal.id) : undefined;
 
   return (
     <div className="space-y-6 pb-12 animate-in fade-in duration-150">
@@ -633,7 +682,6 @@ export default function Categories({ showToast }: { showToast: (msg: string) => 
             </div>
             <div className="text-xl font-extrabold text-slate-900 mt-1">{kpi.value}</div>
             <div className="text-[11px] text-slate-500 mt-1 flex items-center gap-1">
-              {kpi.trend && (kpi.trend === 'up' ? <ArrowUp className="w-3 h-3 text-emerald-500" /> : <TrendingUp className="w-3 h-3 text-red-400 rotate-180" />)}
               <span>{kpi.sub}</span>
             </div>
           </div>
@@ -758,7 +806,7 @@ export default function Categories({ showToast }: { showToast: (msg: string) => 
               <Package className="w-5 h-5 text-blue-600 mt-0.5" />
               <div>
                 <div className="text-[10px] font-bold text-slate-400 tracking-wide">TOTAL CATALOG</div>
-                <div className="text-lg font-extrabold text-slate-900">189 <span className="text-[10px] font-bold text-emerald-500 align-middle">↗ +12%</span></div>
+                <div className="text-lg font-extrabold text-slate-900">{rootTotal}</div>
                 <div className="text-[10px] text-slate-400">Products across {stats.total} nodes</div>
               </div>
             </div>
@@ -766,8 +814,12 @@ export default function Categories({ showToast }: { showToast: (msg: string) => 
               <Award className="w-5 h-5 text-amber-500 mt-0.5" />
               <div>
                 <div className="text-[10px] font-bold text-slate-400 tracking-wide">TOP SHARE</div>
-                <div className="text-lg font-extrabold text-slate-900">44.4% <span className="text-[11px] font-semibold text-slate-500 align-middle">Fashion</span></div>
-                <div className="text-[10px] text-slate-400">84 SKUs in root branch</div>
+                {/* The busiest root branch against the catalog total it is a part of. */}
+                <div className="text-lg font-extrabold text-slate-900">
+                  {topBranch ? ((topBranch.count / Math.max(1, rootTotal)) * 100).toFixed(1) : '0.0'}%{' '}
+                  <span className="text-[11px] font-semibold text-slate-500 align-middle">{topBranch ? topBranch.name : 'No branches'}</span>
+                </div>
+                <div className="text-[10px] text-slate-400">{topBranch ? topBranch.count : 0} SKUs in root branch</div>
               </div>
             </div>
           </div>
@@ -775,12 +827,13 @@ export default function Categories({ showToast }: { showToast: (msg: string) => 
           <div className="mt-5">
             <div className="flex items-center justify-between mb-2">
               <span className="text-[11px] font-bold text-slate-600">Branch Share Proportion</span>
+              {/* Every SKU belongs to exactly one root branch, so these segments fill the track by construction. */}
               <span className="text-[10px] text-emerald-600 font-semibold">100% Allocated</span>
             </div>
             <div className="h-2.5 w-full rounded-full overflow-hidden flex">
-              {/* one segment per root branch; width = its share of total catalog SKUs */}
+              {/* one segment per root branch; width = its share of the catalog total */}
               {tree.map((n, i) => (
-                <div key={n.id} style={{ width: `${(n.count / Math.max(1, totalCount(tree))) * 100}%`, backgroundColor: BRANCH_COLORS[i % BRANCH_COLORS.length] }} />
+                <div key={n.id} style={{ width: `${(n.count / Math.max(1, rootTotal)) * 100}%`, backgroundColor: BRANCH_COLORS[i % BRANCH_COLORS.length] }} />
               ))}
             </div>
             <div className="grid grid-cols-2 gap-x-6 gap-y-1.5 mt-3">
@@ -799,30 +852,26 @@ export default function Categories({ showToast }: { showToast: (msg: string) => 
           <div className="mt-5">
             <div className="flex items-center justify-between mb-3">
               <span className="text-[11px] font-bold text-slate-600 flex items-center gap-1.5"><ListOrdered className="w-3.5 h-3.5" /> PRODUCT COUNT BY CATEGORY</span>
-              <span className="text-[10px] text-slate-400">Max: 84 SKUs</span>
+              <span className="text-[10px] text-slate-400">Max: {branchMax} SKUs</span>
             </div>
             <div className="space-y-2.5">
-              {branchRows.map((r, i) => {
-                // Widest branch count, used to scale every bar relative to the max (recomputed per row).
-                const max = Math.max(...branchRows.map((b) => b.count));
-                return (
+              {branchRows.map((r, i) => (
                   <div key={`${r.name}-${i}`} className="flex items-center gap-2">
                     <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: r.color }} />
                     <span className="text-[11px] text-slate-600 w-32 truncate">{r.name}</span>
                     <span className="text-[9px] text-slate-400 border border-slate-200 rounded px-1">{r.tier}</span>
                     <div className="flex-1 h-1.5 bg-slate-100 rounded-full overflow-hidden">
-                      <div className="h-full rounded-full" style={{ width: `${(r.count / max) * 100}%`, backgroundColor: r.color }} />
+                      <div className="h-full rounded-full" style={{ width: `${(r.count / Math.max(1, branchMax)) * 100}%`, backgroundColor: r.color }} />
                     </div>
                     <span className="text-[11px] font-bold text-slate-700 w-12 text-right">{r.count} <span className="text-slate-400 font-medium">items</span></span>
                   </div>
-                );
-              })}
+              ))}
             </div>
           </div>
 
           <div className="flex items-center justify-between mt-5 pt-3 border-t border-slate-100">
             <span className="text-[11px] font-semibold text-slate-600 flex items-center gap-1.5">
-              <span className="w-2 h-2 rounded-full bg-emerald-500" /> {uncategorized} Uncategorized SKUs
+              <span className={`w-2 h-2 rounded-full ${unmapped > 0 ? 'bg-rose-500' : 'bg-emerald-500'}`} /> {unmapped} Uncategorized SKU{unmapped === 1 ? '' : 's'}
             </span>
             <button onClick={() => showToast('Opening full catalog...')} className="text-[11px] font-semibold text-[#094777] hover:underline cursor-pointer flex items-center gap-0.5">
               Manage Catalog <ChevronRight className="w-3 h-3" />
@@ -981,12 +1030,16 @@ export default function Categories({ showToast }: { showToast: (msg: string) => 
               <AlertTriangle className="w-4 h-4" /> DANGER ZONE
             </h4>
             <p className="text-[11px] text-slate-500 mt-1.5 leading-relaxed max-w-2xl">
-              Deleting <span className="font-semibold text-slate-700">"{selected.name}"</span> will permanently disassociate all{' '}
-              <span className="font-semibold text-slate-700">{selected.count}</span> child catalog items and archive child sub-tiers
+              Deleting <span className="font-semibold text-slate-700">"{selected.name}"</span> takes it out of the taxonomy along with its
+              declared <span className="font-semibold text-slate-700">{selected.count}</span> SKU(s)
               {selected.children.length > 0 && (
-                <> ({selected.children.map((c) => c.name).join(', ')})</>
+                <>
+                  {' '}and archives its {selected.children.length} child sub-tier
+                  {selected.children.length === 1 ? '' : 's'} ({selected.children.map((c) => c.name).join(', ')})
+                </>
               )}
-              . Unassigned products will fall into the uncategorized bucket.
+              . {listedUnder(selected)} of the {products.length} SKUs listed on this screen sit inside it and will read as
+              uncategorized.
             </p>
             <button
               onClick={() => setModal({ mode: 'delete', id: selected.id })}
@@ -1011,38 +1064,33 @@ export default function Categories({ showToast }: { showToast: (msg: string) => 
       )}
 
       {/* ================= DELETE CONFIRM MODAL ================= */}
-      {modal?.mode === 'delete' && findNode(tree, modal.id) && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/45 backdrop-blur-[2px] animate-in fade-in duration-150">
-          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-100 max-h-[calc(100dvh-1.5rem)] sm:max-h-[calc(100dvh-3rem)] overflow-y-auto animate-in zoom-in-95 duration-150">
-            <div className="flex items-start gap-3">
-              <div className="w-10 h-10 rounded-xl bg-red-50 text-red-600 flex items-center justify-center shrink-0">
-                <Trash2 className="w-5 h-5" />
-              </div>
-              <div>
-                <h3 className="text-base font-bold text-slate-900">Delete "{findNode(tree, modal.id)?.name}"?</h3>
-                <p className="text-xs text-slate-500 mt-1 leading-relaxed">
-                  This will permanently remove the category
-                  {findNode(tree, modal.id)!.children.length > 0 && ' and all of its child sub-tiers'}. {findNode(tree, modal.id)!.count} catalog
-                  item(s) will fall into the uncategorized bucket. This action cannot be undone.
-                </p>
-              </div>
-            </div>
-            <div className="flex gap-2 mt-6">
-              <button
-                onClick={() => setModal(null)}
-                className="flex-1 py-2.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={confirmDelete}
-                className="flex-1 py-2.5 rounded-xl bg-red-600 text-xs font-bold text-white hover:bg-red-700 cursor-pointer"
-              >
-                Yes, Delete Permanently
-              </button>
-            </div>
+      {deleteTarget && (
+        <Modal
+          title={`Delete "${deleteTarget.name}"?`}
+          sub="A branch takes everything nested under it out of the taxonomy. This action cannot be undone."
+          onClose={() => setModal(null)}
+          width="max-w-md"
+        >
+          <div className="rounded-xl bg-rose-50 border border-rose-200 px-4 py-3.5 flex items-start gap-3">
+            <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+            <p className="text-[11px] text-rose-800 leading-relaxed">
+              {listedUnder(deleteTarget)} of the {products.length} SKUs listed on this screen sit in{' '}
+              {deleteTarget.children.length > 0
+                ? `this branch or its sub-tiers (${deleteTarget.children.map((c) => c.name).join(', ')}). `
+                : 'this branch. '}
+              They will read as uncategorized once the node is gone.
+            </p>
           </div>
-        </div>
+          <ModalFoot note={`The branch declares ${deleteTarget.count} SKU(s) catalog-wide; only listed rows can be checked here.`}>
+            <CancelButton onClick={() => setModal(null)} />
+            <button
+              onClick={confirmDelete}
+              className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-lg font-bold text-xs shadow-xs cursor-pointer transition-colors"
+            >
+              Yes, Delete Permanently
+            </button>
+          </ModalFoot>
+        </Modal>
       )}
     </div>
   );

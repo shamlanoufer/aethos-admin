@@ -63,6 +63,7 @@ import {
 } from './notificationsData';
 import { initialSkus } from './inventoryData';
 import { initialOrders } from './ordersData';
+import { OPERATOR } from './operator';
 
 // ------------------------------------------------------------------ props and local tokens
 
@@ -707,7 +708,7 @@ export default function Notifications({ showToast, onOpenOrder, onOpenUsers, onO
     if (!escalating) return;
     const note: ThreadEntry = {
       id: `esc-${Date.now()}`,
-      author: 'Marcus G.',
+      author: OPERATOR.short,
       via: 'Internal Note',
       at: 'Just now',
       body: reason,
@@ -728,7 +729,7 @@ export default function Notifications({ showToast, onOpenOrder, onOpenUsers, onO
     if (!selected) return;
     const entry: ThreadEntry = {
       id: `c-${Date.now()}`,
-      author: 'Marcus G.',
+      author: OPERATOR.short,
       via: composerMode === 'reply' ? 'via Console' : 'Internal Note',
       at: 'Just now',
       body,
@@ -1205,7 +1206,7 @@ export default function Notifications({ showToast, onOpenOrder, onOpenUsers, onO
 
       {/* ------------------------------------------------------------------ dialogs */}
       {resolving && <ResolveModal q={resolving} onClose={() => setResolving(null)} onConfirm={confirmResolve} />}
-      {escalating && <EscalateModal q={escalating} assignee={escalating.assignee ?? 'Marcus G.'} onClose={() => setEscalating(null)} onConfirm={confirmEscalate} />}
+      {escalating && <EscalateModal q={escalating} assignee={escalating.assignee ?? OPERATOR.short} onClose={() => setEscalating(null)} onConfirm={confirmEscalate} />}
       {forwarding && <ForwardModal q={forwarding} onClose={() => setForwarding(null)} onConfirm={confirmForward} />}
       {detailLive && <LogDetailModal l={detailLive} onClose={() => setDetail(null)} onRetry={() => retry(detailLive)} showToast={showToast} />}
       {retryAllOpen && <RetryAllModal failed={failed} onClose={() => setRetryAllOpen(false)} onConfirm={confirmRetryAll} />}

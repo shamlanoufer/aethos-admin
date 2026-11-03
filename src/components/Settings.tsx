@@ -102,6 +102,7 @@ import SmtpPanel from './SettingsSmtp';
 import PaymentsPanel from './SettingsPayments';
 import AuditPanel from './SettingsAudit';
 import SecurityPanel from './SettingsSecurity';
+import { OPERATOR } from './operator';
 
 // ------------------------------------------------------------------ props and local tokens
 
@@ -238,10 +239,10 @@ export default function Settings({ showToast, onGo, flags, onFlagChange }: Setti
           at: eventStamp(ms, cfg.zone),
           ref: `#AUD-${90428 + n}`,
           blk: `blk:${98200 + n}-l`,
-          operator: 'Marcus George',
-          role: 'SUPER ADMIN' as const,
-          origin: '192.168.1.42',
-          location: 'Colombo, LK',
+          operator: OPERATOR.name,
+          role: OPERATOR.role,
+          origin: OPERATOR.ip,
+          location: OPERATOR.origin,
           action,
           category: 'configuration' as const,
           scope: extra?.scope ?? action.replace(/_/g, ' ').toLowerCase(),

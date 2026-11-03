@@ -2,6 +2,7 @@
 // only importer). The moderation queue, ticket board and every picker seed from hand-written
 // records plus deterministic seeded-random generation, so reloads look identical. No backend.
 import { fmtInt, fmtLkr, pick, seed } from './ordersData';
+import { ACTOR } from './operator';
 
 // Re-exported so the screen formats counts and money without touching ordersData itself.
 export { fmtInt, fmtLkr };
@@ -10,7 +11,7 @@ export { fmtInt, fmtLkr };
 export const REVIEWS_NOW = Date.UTC(2024, 9, 24, 15, 3);
 
 /** The signed-in admin named in ticket toasts and manual system events. */
-export const OPERATOR = 'Marcus George (Super Admin)';
+export const OPERATOR = ACTOR;
 
 // ------------------------------------------------------------------ moderation
 

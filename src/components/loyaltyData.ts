@@ -3,6 +3,7 @@
 // the audit-CSV / calculation-logic copy. Nothing is fetched and nothing is random - the same records render on
 // every reload; the only live maths are the points<->LKR and order->points helpers below.
 import { fmtInt, fmtLkr } from './ordersData';
+import { ACTOR } from './operator';
 
 // fmtInt / fmtLkr are re-exported so the screen pulls all its formatters from this one module.
 export { fmtInt, fmtLkr };
@@ -286,7 +287,7 @@ export const pointsFromOrder = (orderValue: number, cfg: LoyaltyConfig, tier: Ti
   cfg.earnPer <= 0 ? 0 : Math.round((orderValue / cfg.earnPer) * tierOf(tier).rate);
 
 /** Operator identity stamped on the adjustment modal's confirm footer. */
-export const OPERATOR = 'Marcus George (Super Admin)';
+export const OPERATOR = ACTOR;
 
 // ------------------------------------------------------------------ audit export
 

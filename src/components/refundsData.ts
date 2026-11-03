@@ -81,6 +81,21 @@ export const PILLS: { key: string; label: string; groups: StatusMeta['group'][] 
   { key: 'rejected', label: 'Rejected / Cancelled', groups: ['rejected'] },
 ];
 
+/** Adjacency map: the lifecycle moves one claim may make in a single operator action. It follows the sequence
+ *  the Issue wizard walks a claim through - drafted, parked for review when it needs a counter-signature, then in
+ *  flight, then settled. A credit already in flight can only settle, because stopping it posts a reversal rather
+ *  than a rejection, and settled and rejected are terminal: reopening one raises a new claim. */
+export const ALLOWED_TRANSITIONS: Record<RefundStatus, RefundStatus[]> = {
+  draft: ['pending', 'processing', 'rejected'],
+  pending: ['processing', 'rejected'],
+  processing: ['settled'],
+  settled: [],
+  rejected: [],
+};
+
+/** True when from -> to is a single legal step in the transition table. */
+export const canTransition = (from: RefundStatus, to: RefundStatus) => ALLOWED_TRANSITIONS[from].includes(to);
+
 /** Restock bin choices; the hub name is the text before the middle-dot separator and a 'Write Off' entry marks a lost SKU. */
 export const RESTOCK_OPTIONS = [
   'Colombo Central · QA Hold',
@@ -170,6 +185,29 @@ export function destView(r: { dest: DestKey; rail: string; gateway: string; last
     badge: RAILS[r.rail]?.badge ?? 'bg-slate-900 text-white',
   };
 }
+
+// ------------------------------------------------------------------ lifecycle moves
+
+/** Operator-facing reason a claim cannot move to `to` from where it stands; '' when the step is legal. */
+export const transitionBlock = (r: { id: string; status: RefundStatus }, to: RefundStatus): string => {
+  if (r.status === to) return `${r.id} already holds that state.`;
+  if (canTransition(r.status, to)) return '';
+  if (r.status === 'settled') return `${r.id} has settled to the ledger · a settled credit note cannot be reopened.`;
+  if (r.status === 'rejected') return `${r.id} was rejected · reopening it raises a new claim.`;
+  if (r.status === 'processing') return `${r.id} is a credit already in flight · stopping it posts a reversal, not a rejection.`;
+  // The only step a drafted or reviewed claim may not take is skipping the payout itself.
+  return `${r.id} has to go in flight before it can settle · a claim settles once the gateway clears the payout.`;
+};
+
+/** The one forward step a claim can take from where it stands, with the label that action carries; null once the
+ *  claim is terminal. The detail dialog reads this so its primary button is always a legal move, never a fixed
+ *  'settle' jump. */
+export const nextStep = (r: { status: RefundStatus }): { status: RefundStatus; label: string } | null =>
+  r.status === 'draft' || r.status === 'pending'
+    ? { status: 'processing', label: 'Mark In Flight' }
+    : r.status === 'processing'
+    ? { status: 'settled', label: 'Approve & Release' }
+    : null;
 
 // ------------------------------------------------------------------ money math
 

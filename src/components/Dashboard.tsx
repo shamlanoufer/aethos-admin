@@ -24,6 +24,7 @@ import Notifications from './Notifications';
 // Local alias: the default export is the Settings screen, and `Settings` is already taken by the sidebar icon.
 import SettingsScreen from './Settings';
 import { gatedNavs, initialFlags } from './settingsData';
+import { NO_AVATAR, OPERATOR } from './operator';
 import { CrumbsBar, CrumbsProvider } from './Crumbs';
 import { T } from './ui';
 import {
@@ -98,9 +99,9 @@ export default function Dashboard({ onSignOut, initialNav }: DashboardProps) {
   // Order id handed over by the Transactions ledger when an order ref is clicked.
   const [orderFocus, setOrderFocus] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
-  // The literal 'AC' acts as an initials sentinel; any other value is an avatar image path.
+  // NO_AVATAR acts as the initials sentinel; any other value is an avatar image path.
   const [currentAvatar, setCurrentAvatar] = useState<string>(() => {
-    return localStorage.getItem('admin_avatar') || '/assets/brand/alex_chen_headshot.png';
+    return localStorage.getItem('admin_avatar') || OPERATOR.headshot;
   });
 
   // Mirrors the chosen avatar into localStorage so a fresh mount restores it in the initialiser above.
@@ -649,12 +650,12 @@ export default function Dashboard({ onSignOut, initialNav }: DashboardProps) {
             className="flex items-center gap-3 min-w-0 text-left hover:opacity-90 transition-opacity cursor-pointer group"
           >
             <div className="w-9 h-9 rounded-full bg-white text-[#094777] font-bold text-sm flex items-center justify-center shrink-0 shadow-xs overflow-hidden">
-              {currentAvatar === 'AC' ? (
-                <span className="font-bold text-xs text-[#094777]">AC</span>
+              {currentAvatar === NO_AVATAR ? (
+                <span className="font-bold text-xs text-[#094777]">{OPERATOR.initials}</span>
               ) : (
                 <img
                   src={currentAvatar}
-                  alt="Marcus G."
+                  alt={OPERATOR.name}
                   className="w-full h-full object-cover"
                   onError={(e) => {
                     e.currentTarget.style.display = 'none';
@@ -663,8 +664,8 @@ export default function Dashboard({ onSignOut, initialNav }: DashboardProps) {
               )}
             </div>
             <div className="min-w-0">
-              <div className="text-xs font-semibold text-white truncate group-hover:underline">Marcus G.</div>
-              <div className="text-[11px] text-slate-300/80 truncate">Super Admin</div>
+              <div className="text-xs font-semibold text-white truncate group-hover:underline">{OPERATOR.name}</div>
+              <div className="text-[11px] text-slate-300/80 truncate">{OPERATOR.clearance}</div>
             </div>
           </button>
           <button
@@ -838,26 +839,26 @@ export default function Dashboard({ onSignOut, initialNav }: DashboardProps) {
                   className="flex items-center gap-3 cursor-pointer hover:opacity-85 transition-opacity"
                   title="View Administrator Profile"
                 >
-                  {currentAvatar === 'AC' ? (
+                  {currentAvatar === NO_AVATAR ? (
                     <div className="w-9 h-9 rounded-full bg-[#094777] text-white font-bold text-xs flex items-center justify-center border border-slate-200 shadow-xs">
-                      AC
+                      {OPERATOR.initials}
                     </div>
                   ) : (
                     <img
                       src={currentAvatar}
-                      alt="Marcus George"
+                      alt={OPERATOR.name}
                       referrerPolicy="no-referrer"
                       className="w-9 h-9 rounded-full object-cover border border-slate-200 shadow-xs"
                       onError={(e) => {
-                        e.currentTarget.src = '/assets/brand/alex_chen_headshot.png';
+                        e.currentTarget.src = OPERATOR.headshot;
                       }}
                     />
                   )}
                   <div className="hidden sm:block text-left">
                     <div className="text-xs font-semibold text-slate-800 leading-tight">
-                      Marcus George
+                      {OPERATOR.name}
                     </div>
-                    <div className="text-[11px] text-slate-400 leading-tight">Admin</div>
+                    <div className="text-[11px] text-slate-400 leading-tight">{OPERATOR.clearance}</div>
                   </div>
                 </button>
 
@@ -874,8 +875,8 @@ export default function Dashboard({ onSignOut, initialNav }: DashboardProps) {
               {profileDropdownOpen && (
                 <div className="absolute right-0 mt-2 w-56 bg-white rounded-xl shadow-xl border border-slate-200 py-1.5 z-50 text-xs animate-in fade-in zoom-in-95 duration-150">
                   <div className="px-3 py-2 border-b border-slate-100">
-                    <div className="font-semibold text-slate-800">Marcus George</div>
-                    <div className="text-[11px] text-slate-400">alex.chen@allinone-commerce.internal</div>
+                    <div className="font-semibold text-slate-800">{OPERATOR.name}</div>
+                    <div className="text-[11px] text-slate-400">{OPERATOR.email}</div>
                   </div>
                   <button
                     onClick={() => {
@@ -2224,32 +2225,33 @@ export default function Dashboard({ onSignOut, initialNav }: DashboardProps) {
             {/* Description */}
             <p className="text-xs sm:text-[13px] text-slate-600 leading-relaxed mt-4">
               Are you sure you want to end your active session as{' '}
-              <strong className="font-semibold text-slate-900">Sarah J. (Super Admin)</strong>? Any unsaved edits or active draft changes in catalog management will need to be reloaded upon signing back in.
+              <strong className="font-semibold text-slate-900">{OPERATOR.name} ({OPERATOR.clearance})</strong>? Any unsaved edits or active draft changes in catalog management will need to be reloaded upon signing back in.
             </p>
 
             {/* User Session Info Card */}
+            {/* Names the same operator every logEvent signs as, so signing out cannot read as someone else's session. */}
             <div className="mt-4 p-3.5 bg-slate-50/90 border border-slate-200/80 rounded-xl flex items-center gap-3.5">
               <div className="w-12 h-12 rounded-lg overflow-hidden shrink-0 border border-slate-200 bg-slate-100 flex items-center justify-center">
-                {currentAvatar === 'AC' ? (
+                {currentAvatar === NO_AVATAR ? (
                   <div className="w-full h-full bg-[#094777] text-white flex items-center justify-center font-bold text-sm">
-                    AC
+                    {OPERATOR.initials}
                   </div>
                 ) : (
                   <img
                     src={currentAvatar}
-                    alt="Sarah J."
+                    alt={OPERATOR.name}
                     className="w-full h-full object-cover"
                     onError={(e) => {
-                      e.currentTarget.src = '/assets/brand/alex_chen_headshot.png';
+                      e.currentTarget.src = OPERATOR.headshot;
                     }}
                   />
                 )}
               </div>
               <div className="min-w-0 flex-1">
-                <div className="text-xs font-semibold text-slate-900 leading-tight">Sarah J.</div>
-                <div className="text-xs text-slate-500 leading-tight mt-0.5">sarah.j@aethos.internal</div>
+                <div className="text-xs font-semibold text-slate-900 leading-tight">{OPERATOR.name}</div>
+                <div className="text-xs text-slate-500 leading-tight mt-0.5">{OPERATOR.email}</div>
                 <div className="text-[11px] text-slate-400 mt-1 leading-tight">
-                  Active for 3h 42m • IP: 192.168.1.44 (Colombo HQ)
+                  Active for 3h 42m • IP: {OPERATOR.ip} ({OPERATOR.origin})
                 </div>
               </div>
             </div>

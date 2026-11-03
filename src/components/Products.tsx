@@ -1,11 +1,11 @@
 // Products catalogue screen of the Aethos admin console, rendered by the Dashboard shell
-// (activeNav === 'Products'): a filterable table with KPI cards, bulk checkboxes and a CSV export,
-// seeded from a hard-coded array in local state (no backend). 'Add New Product' and the row pencil
-// swap in the ProductAdd / ProductEdit sub-views, whose saved record returns via handleSaveProduct.
+// (activeNav === 'Products'): a filterable table whose KPI cards and stock pills are both summed from the
+// seeded array in local state, with bulk checkboxes and a CSV export (no backend). 'Add New Product' and the
+// row pencil swap in the ProductAdd / ProductEdit sub-views, whose saved record returns via handleSaveProduct.
 import React, { useState, useMemo } from 'react';
 import ProductEdit, { ProductItem } from './ProductEdit';
 import ProductAdd from './ProductAdd';
-import { CheckRow, EmptyRow, Modal, T } from './ui';
+import { CancelButton, CheckRow, EmptyRow, Modal, ModalFoot, T } from './ui';
 import {
   Plus,
   Download,
@@ -29,6 +29,9 @@ interface ProductsProps {
   onBackToDashboard: () => void;
   showToast: (msg: string) => void;
 }
+
+// The valuation card is narrow, so it keeps the mock's compact 'M' form instead of a grouped seven-digit number.
+const compactLkr = (n: number) => `LKR ${(n / 1_000_000).toFixed(1)}M`;
 
 export default function Products({ onBackToDashboard, showToast }: ProductsProps) {
   // Navigation / View state
@@ -319,7 +322,8 @@ export default function Products({ onBackToDashboard, showToast }: ProductsProps
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategoryFilter, setSelectedCategoryFilter] = useState('All Categories');
   const [selectedStatusFilter, setSelectedStatusFilter] = useState('All Statuses');
-  // Channel selector is rendered in the filter bar but no filter predicate below ever reads it.
+  // Rendered for layout parity but disabled below: no catalog row carries channel data, so there is no
+  // field for a predicate to read. The value only ever holds its sentinel.
   const [selectedChannelFilter, setSelectedChannelFilter] = useState('All Channels');
   const [activeTab, setActiveTab] = useState<'all' | 'in_stock' | 'low_stock' | 'out_of_stock' | 'drafts'>('all');
 
@@ -329,56 +333,86 @@ export default function Products({ onBackToDashboard, showToast }: ProductsProps
   // Delete modal state
   const [deletingProduct, setDeletingProduct] = useState<ProductItem | null>(null);
 
-  // Add Product modal state
-  // Quick-add path is unreachable today: nothing calls setAddProductModalOpen(true), so the header
-  // button routes to the ProductAdd sub-view and this form + handleCreateProduct sit unused.
-  const [addProductModalOpen, setAddProductModalOpen] = useState(false);
-  const [newTitle, setNewTitle] = useState('');
-  const [newSku, setNewSku] = useState('');
-  const [newCategory, setNewCategory] = useState<'Home & Living' | 'Groceries & Pantry' | 'Fashion & Apparel' | 'Electronics & Wearables' | 'Beauty & Fragrance'>('Home & Living');
-  const [newPrice, setNewPrice] = useState('12500');
-  const [newStock, setNewStock] = useState('25');
-  const [newStatus, setNewStatus] = useState<'Active' | 'Inactive' | 'Draft'>('Active');
-
   // ------------------------------------------------------------------ derived rows: filter predicates
-  // Filter products based on search, category, status, and tab
-  const filteredProducts = useMemo(() => {
+  // Pass everything except the stock pill. The pills count against this set, so the number on a pill is
+  // exactly how many rows clicking it will show, whatever the search box and the two dropdowns hold.
+  const baseRows = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
     return products.filter((p) => {
-      // Search filter
-      // Free-text OR match over name, SKU, category and tags; the input advertises barcode but the
-      // predicate never reads p.barcode. Comparison is case-insensitive on both sides.
-      const matchesSearch =
-        p.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        p.sku.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        p.category.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        (p.tags && p.tags.some((t) => t.toLowerCase().includes(searchQuery.toLowerCase())));
-
-      if (!matchesSearch) return false;
-
-      // Category filter
-      // The three dropdowns are equality narrowing: the sentinel option means "do not filter".
-      if (selectedCategoryFilter !== 'All Categories' && p.category !== selectedCategoryFilter) {
+      // Free-text OR match over name, SKU, category, barcode and tags - the placeholder advertises all five.
+      if (
+        q &&
+        !(
+          p.name.toLowerCase().includes(q) ||
+          p.sku.toLowerCase().includes(q) ||
+          p.category.toLowerCase().includes(q) ||
+          (p.barcode ?? '').toLowerCase().includes(q) ||
+          (p.tags ?? []).some((t) => t.toLowerCase().includes(q))
+        )
+      ) {
         return false;
       }
 
-      // Status filter
-      if (selectedStatusFilter !== 'All Statuses' && p.status !== selectedStatusFilter) {
-        return false;
-      }
-
-      // Tab filter
-      // The stock pills test the precomputed stockType bucket, while the Drafts pill alone reads
-      // status - no seed row is a Draft, so it only matches records saved in by the editors.
-      if (activeTab === 'in_stock' && p.stockType !== 'in') return false;
-      if (activeTab === 'low_stock' && p.stockType !== 'low') return false;
-      if (activeTab === 'out_of_stock' && p.stockType !== 'out') return false;
-      if (activeTab === 'drafts' && p.status !== 'Draft') return false;
-
+      // The two dropdowns are equality narrowing: the sentinel option means "do not filter".
+      if (selectedCategoryFilter !== 'All Categories' && p.category !== selectedCategoryFilter) return false;
+      if (selectedStatusFilter !== 'All Statuses' && p.status !== selectedStatusFilter) return false;
       return true;
     });
-  }, [products, searchQuery, selectedCategoryFilter, selectedStatusFilter, activeTab]);
+  }, [products, searchQuery, selectedCategoryFilter, selectedStatusFilter]);
+
+  // The four stock pills test the precomputed stockType bucket; Drafts alone reads status, and no seed row
+  // is a Draft, so it only ever matches records the editors save in.
+  const filteredProducts = useMemo(
+    () =>
+      baseRows.filter((p) => {
+        if (activeTab === 'in_stock') return p.stockType === 'in';
+        if (activeTab === 'low_stock') return p.stockType === 'low';
+        if (activeTab === 'out_of_stock') return p.stockType === 'out';
+        if (activeTab === 'drafts') return p.status === 'Draft';
+        return true;
+      }),
+    [baseRows, activeTab]
+  );
 
   // Rows stay in seed-array order: the footer labels a 'Highest Velocity' default sort but no comparator runs.
+
+  // ------------------------------------------------------------------ KPI cards: every figure summed from the catalog
+  // The four cards answer questions about the whole catalog, not the narrowed view, so they read `products`
+  // while the pills above read `baseRows`. Both agree the moment no filter is applied.
+  const catalogStats = useMemo(() => {
+    const bucket = (type: ProductItem['stockType']) => products.filter((p) => p.stockType === type).length;
+
+    // Stock at retail, plus the profit that same stock carries. Rows without a cost price contribute value
+    // but no margin, so an editor-saved row can only ever pull the weighted average down, never past 100%.
+    let value = 0;
+    let profit = 0;
+    products.forEach((p) => {
+      const line = p.rawPrice * p.stockCount;
+      value += line;
+      profit += p.costPrice ? Math.max(0, p.rawPrice - p.costPrice) * p.stockCount : 0;
+    });
+
+    return {
+      active: products.filter((p) => p.status === 'Active').length,
+      rows: products.length,
+      categories: new Set(products.map((p) => p.category)).size,
+      low: bucket('low'),
+      out: bucket('out'),
+      outInactive: products.filter((p) => p.stockType === 'out' && p.status !== 'Active').length,
+      drafts: products.filter((p) => p.status === 'Draft').length,
+      value,
+      margin: value > 0 ? (profit / value) * 100 : 0,
+    };
+  }, [products]);
+
+  // Pill labels read the same buckets as the predicate above, so a count can never disagree with its rows.
+  const pillCount = (id: string) => {
+    if (id === 'in_stock') return baseRows.filter((p) => p.stockType === 'in').length;
+    if (id === 'low_stock') return baseRows.filter((p) => p.stockType === 'low').length;
+    if (id === 'out_of_stock') return baseRows.filter((p) => p.stockType === 'out').length;
+    if (id === 'drafts') return baseRows.filter((p) => p.status === 'Draft').length;
+    return baseRows.length;
+  };
 
   // ------------------------------------------------------------------ bulk selection and CSV export
 
@@ -461,73 +495,6 @@ export default function Products({ onBackToDashboard, showToast }: ProductsProps
     showToast(`Product "${target?.name || 'Item'}" removed from catalog.`);
   };
 
-  // Handle Add Product submit
-  // Backs the unreachable quick-add modal; the visible flow is ProductAdd saving through
-  // handleSaveProduct instead.
-  const handleCreateProduct = (openInEditor: boolean = false) => {
-    if (!newTitle.trim()) {
-      showToast('Please enter a product title.');
-      return;
-    }
-
-    // Empty or non-numeric price falls back to the flask's 8,500; stock defaults to 0.
-    const priceNum = parseFloat(newPrice) || 8500;
-    const stockNum = parseInt(newStock, 10) || 0;
-
-    // Same buckets the row badge uses: 0 units = out, 1-10 = low, above that = in.
-    let stockType: 'out' | 'low' | 'in' = 'in';
-    let stockLabel = `${stockNum} units`;
-    if (stockNum === 0) {
-      stockType = 'out';
-      stockLabel = '0 left';
-    } else if (stockNum <= 10) {
-      stockType = 'low';
-      stockLabel = `${stockNum} left`;
-    }
-
-    // Synthetic catalog record: the id is a millisecond timestamp, the SKU and barcode fall back to
-    // random digits, compare-at price is +20% and cost price 50% of retail, while the margin text
-    // stays a fixed '50% margin' string no matter what those two numbers work out to.
-    const created: ProductItem = {
-      id: `p-${Date.now()}`,
-      name: newTitle.trim(),
-      sku: newSku.trim() || `AET-${Math.floor(100 + Math.random() * 899)}`,
-      salesVolume: 'New product',
-      category: newCategory,
-      price: `LKR ${priceNum.toLocaleString()}`,
-      rawPrice: priceNum,
-      compareAtPrice: Math.round(priceNum * 1.2),
-      costPrice: Math.round(priceNum * 0.5),
-      margin: '50% margin',
-      stockCount: stockNum,
-      stockType,
-      stockLabel,
-      status: newStatus,
-      img: '/src/assets/images/product_thermal_flask_1792472407419.jpg',
-      subtitle: `${newTitle.trim()} premium catalog release.`,
-      brand: 'Aéthos Catalog',
-      classification: newCategory,
-      rating: 5.0,
-      reviewCount: 1,
-      barcode: `890123${Math.floor(1000000 + Math.random() * 8999999)}`,
-    };
-
-    // Prepends so the fresh row is visible on the first screen without any sorting.
-    setProducts([created, ...products]);
-    setAddProductModalOpen(false);
-    setNewTitle('');
-    setNewSku('');
-
-    // 'Create & Open Editor' chains straight into ProductEdit with the new row staged for it.
-    if (openInEditor) {
-      setSelectedProductForEdit(created);
-      setViewMode('edit');
-      showToast(`Product "${created.name}" created. Opening in Product Editor.`);
-    } else {
-      showToast(`Product "${created.name}" added to catalog.`);
-    }
-  };
-
   // ------------------------------------------------------------------ add / edit sub-view routing
   // Each branch replaces the whole screen; both children call back into handleSaveProduct, so this
   // component's products state is the single catalog the list renders from.
@@ -600,8 +567,7 @@ export default function Products({ onBackToDashboard, showToast }: ProductsProps
         </div>
       </div>
 
-      {/* ------------------------------------------------------------------ KPI cards: fixed copy from the mock design */}
-      {/* Nothing here is derived from products or filteredProducts - the four figures are literal text. */}
+      {/* ------------------------------------------------------------------ KPI cards: layout from the mock, figures summed from products */}
       {/* 4 Top KPI Cards matching Products_53a648c0.png */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {/* Card 1: TOTAL ACTIVE PRODUCTS */}
@@ -611,12 +577,15 @@ export default function Products({ onBackToDashboard, showToast }: ProductsProps
           </span>
           <div className="my-2.5">
             <span className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">
-              1,420
+              {catalogStats.active}
             </span>
           </div>
-          <div className="flex items-center gap-1.5 text-xs font-medium text-emerald-600">
-            <span>↑ +12.4%</span>
-            <span className="text-slate-500">Across 12 global categories</span>
+          {/* No growth delta: the mock's '↑ +12.4%' had no prior period to compare against. */}
+          <div className="flex items-center gap-1.5 text-xs text-slate-500 font-medium">
+            <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
+            <span>
+              {catalogStats.categories} {catalogStats.categories === 1 ? 'category' : 'categories'} · {catalogStats.rows} catalog rows
+            </span>
           </div>
         </div>
 
@@ -627,9 +596,10 @@ export default function Products({ onBackToDashboard, showToast }: ProductsProps
           </span>
           <div className="my-2.5">
             <span className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">
-              211 Items
+              {catalogStats.low} Items
             </span>
           </div>
+          {/* The band the bucket actually encodes: the editors write low for 1-10 units, out for zero. */}
           <div className="flex items-center gap-1.5 text-xs text-slate-500 font-medium">
             <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0" />
             <span>Threshold ≤ 10 units in stock</span>
@@ -643,12 +613,16 @@ export default function Products({ onBackToDashboard, showToast }: ProductsProps
           </span>
           <div className="my-2.5">
             <span className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">
-              158 Items
+              {catalogStats.out} Items
             </span>
           </div>
+          {/* Restock is another system's job and this mock queues nothing, so the card reports what the rows
+              say instead: how many of the empty SKUs are still listed for sale. */}
           <div className="flex items-center gap-1.5 text-xs text-slate-500 font-medium">
             <span className="w-2 h-2 rounded-full bg-rose-500 shrink-0" />
-            <span>Suppliers contacted for restocking</span>
+            <span>
+              {catalogStats.outInactive} of {catalogStats.out} already listed Inactive
+            </span>
           </div>
         </div>
 
@@ -659,12 +633,13 @@ export default function Products({ onBackToDashboard, showToast }: ProductsProps
           </span>
           <div className="my-2.5">
             <span className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">
-              LKR 48.6M
+              {compactLkr(catalogStats.value)}
             </span>
           </div>
+          {/* Stock at retail, weighted by the cost price each row carries - not a flat average of the margins. */}
           <div className="flex items-center gap-1.5 text-xs text-slate-500 font-medium">
             <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
-            <span>Weighted avg margin 38.6%</span>
+            <span>Weighted avg margin {catalogStats.margin.toFixed(1)}%</span>
           </div>
         </div>
       </div>
@@ -695,7 +670,7 @@ export default function Products({ onBackToDashboard, showToast }: ProductsProps
             )}
           </div>
 
-          {/* Category / Status feed the predicate directly; the Channels value is stored but unread */}
+          {/* Category and Status feed the predicate directly; Channels is decoration until rows carry channels */}
           {/* Select Category */}
           <div className="relative shrink-0">
             <select
@@ -729,11 +704,15 @@ export default function Products({ onBackToDashboard, showToast }: ProductsProps
           </div>
 
           {/* Select Channels */}
+          {/* Disabled rather than removed: catalog rows have no channel field to filter on, so this control
+              could only ever look busy while doing nothing. The hint tells the operator which is true. */}
           <div className="relative shrink-0">
             <select
               value={selectedChannelFilter}
               onChange={(e) => setSelectedChannelFilter(e.target.value)}
-              className="appearance-none bg-white border border-slate-200/90 rounded-xl px-3.5 py-2 pr-8 text-xs font-medium text-slate-700 hover:border-slate-300 focus:outline-none cursor-pointer"
+              disabled
+              title="No channel data is stored on catalog rows yet, so there is nothing to filter by."
+              className="appearance-none bg-slate-50 border border-slate-200/90 rounded-xl px-3.5 py-2 pr-8 text-xs font-medium text-slate-400 focus:outline-none cursor-not-allowed"
             >
               <option>All Channels</option>
               <option>Direct Storefront</option>
@@ -766,13 +745,13 @@ export default function Products({ onBackToDashboard, showToast }: ProductsProps
         {/* Bottom filter pills row matching Products_53a648c0.png */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-slate-100">
           <div className="flex flex-wrap items-center gap-1.5">
-            {/* Labels ship with the design's fixed counts; a click only rewrites activeTab, never the rows */}
+            {/* Each label counts the rows its own predicate would keep, over the search-and-dropdown set. */}
             {[
-              { id: 'all', label: 'All (1,420)' },
-              { id: 'in_stock', label: 'In Stock (1,403)' },
-              { id: 'low_stock', label: 'Low Stock (14)' },
-              { id: 'out_of_stock', label: 'Out of Stock (3)' },
-              { id: 'drafts', label: 'Drafts (8)' },
+              { id: 'all', label: 'All' },
+              { id: 'in_stock', label: 'In Stock' },
+              { id: 'low_stock', label: 'Low Stock' },
+              { id: 'out_of_stock', label: 'Out of Stock' },
+              { id: 'drafts', label: 'Drafts' },
             ].map((tab) => {
               const isActive = activeTab === tab.id;
               return (
@@ -786,17 +765,18 @@ export default function Products({ onBackToDashboard, showToast }: ProductsProps
                       : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
                   }`}
                 >
-                  {tab.label}
+                  {`${tab.label} (${pillCount(tab.id)})`}
                 </button>
               );
             })}
           </div>
 
-          {/* Presentational only: no comparator runs, so 'Highest Velocity' is just label text */}
+          {/* Rows arrive in catalog order - ProductAdd prepends, the seed block keeps its written order - so the
+              label states that instead of the mock's 'Highest Velocity', which no comparator ever produced. */}
           <div className="flex items-center gap-1.5 text-xs text-slate-500">
             <SlidersHorizontal className="w-3.5 h-3.5 text-slate-400" />
             <span>
-              Showing default sort: <strong className="font-semibold text-slate-700">Highest Velocity</strong>
+              Showing default sort: <strong className="font-semibold text-slate-700">Catalog order</strong>
             </span>
           </div>
         </div>
@@ -833,11 +813,12 @@ export default function Products({ onBackToDashboard, showToast }: ProductsProps
                   title="No products found matching filters."
                   hint="Try a different category, status or clear the search."
                   onReset={() => {
-                    // Reset returns every selector to its sentinel, including the channel one that never filters.
+                    // 'Reset all filters' has to clear the stock pill too, or the widest view still hides rows.
                     setSearchQuery('');
                     setSelectedCategoryFilter('All Categories');
                     setSelectedStatusFilter('All Statuses');
                     setSelectedChannelFilter('All Channels');
+                    setActiveTab('all');
                   }}
                 />
               ) : (
@@ -1009,187 +990,32 @@ export default function Products({ onBackToDashboard, showToast }: ProductsProps
         </div>
       </div>
 
-      {/* ================= MODAL: ADD PRODUCT ================= */}
-      {addProductModalOpen && (
-        <Modal
-          title="Add New Product"
-          sub="Enter basic catalog information. You can also open the full product studio editor to customize variants, imagery, and promotions."
-          onClose={() => setAddProductModalOpen(false)}
-          width="max-w-lg"
-        >
-            <div className="space-y-4 text-xs">
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">
-                  Product Title <span className="text-rose-500">*</span>
-                </label>
-                <input
-                  type="text"
-                  required
-                  placeholder="e.g. Kyoto Artisan Ceramic Teapot"
-                  value={newTitle}
-                  onChange={(e) => setNewTitle(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#094777]/20 focus:border-[#094777]"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    SKU Code
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="e.g. AET-POT-01"
-                    value={newSku}
-                    onChange={(e) => setNewSku(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-mono font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#094777]/20 focus:border-[#094777]"
-                  />
-                </div>
-
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Category
-                  </label>
-                  <select
-                    value={newCategory}
-                    onChange={(e) => setNewCategory(e.target.value as any)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-medium text-slate-800 bg-white cursor-pointer"
-                  >
-                    <option>Home & Living</option>
-                    <option>Groceries & Pantry</option>
-                    <option>Fashion & Apparel</option>
-                    <option>Electronics & Wearables</option>
-                    <option>Beauty & Fragrance</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Retail Price (LKR)
-                  </label>
-                  <input
-                    type="number"
-                    value={newPrice}
-                    onChange={(e) => setNewPrice(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#094777]/20 focus:border-[#094777]"
-                  />
-                </div>
-
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Initial Stock Units
-                  </label>
-                  <input
-                    type="number"
-                    value={newStock}
-                    onChange={(e) => setNewStock(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#094777]/20 focus:border-[#094777]"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">
-                  Catalog Status
-                </label>
-                <div className="grid grid-cols-3 gap-2">
-                  {(['Active', 'Inactive', 'Draft'] as const).map((st) => (
-                    <button
-                      key={st}
-                      type="button"
-                      onClick={() => setNewStatus(st)}
-                      className={`py-2 rounded-xl font-semibold text-center transition-colors cursor-pointer text-xs ${
-                        newStatus === st
-                          ? 'bg-[#094777] text-white shadow-xs'
-                          : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                      }`}
-                    >
-                      {st}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => setAddProductModalOpen(false)}
-                  className="px-4 py-2 text-slate-600 hover:bg-slate-100 rounded-xl font-medium cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => handleCreateProduct(true)}
-                    className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl font-semibold cursor-pointer transition-colors"
-                  >
-                    Create & Open Editor
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleCreateProduct(false)}
-                    className="px-4 py-2 bg-[#094777] text-white rounded-xl font-bold hover:bg-[#07385e] shadow-xs cursor-pointer transition-colors"
-                  >
-                    Create Product
-                  </button>
-                </div>
-              </div>
-            </div>
-        </Modal>
-      )}
-
       {/* ================= MODAL: DELETE CONFIRMATION ================= */}
       {deletingProduct && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/45 backdrop-blur-[2px] animate-in fade-in duration-150">
-          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-slate-100 relative max-h-[calc(100dvh-1.5rem)] sm:max-h-[calc(100dvh-3rem)] overflow-y-auto animate-in zoom-in-95 duration-150">
-            <button
-              onClick={() => setDeletingProduct(null)}
-              className="absolute top-5 right-5 text-slate-400 hover:text-slate-600 transition-colors cursor-pointer"
-            >
-              <X className="w-5 h-5" />
-            </button>
-
-            <div className="flex items-center gap-3 mb-2">
-              <div className="w-10 h-10 rounded-xl bg-rose-100 text-rose-600 flex items-center justify-center shrink-0">
-                <Trash2 className="w-5 h-5" />
-              </div>
-              <div>
-                <h3 className="text-base sm:text-lg font-bold text-slate-900">
-                  Delete Catalog Item?
-                </h3>
-                <p className="text-xs text-slate-400">SKU: {deletingProduct.sku}</p>
-              </div>
-            </div>
-
-            <p className="text-xs text-slate-600 leading-relaxed mt-3">
-              Are you sure you want to remove{' '}
-              <strong className="text-slate-900 font-semibold">
-                "{deletingProduct.name}"
-              </strong>{' '}
-              from the active catalog? This will unpublish the SKU from all storefront channels.
+        <Modal
+          title="Delete Catalog Item?"
+          sub={`SKU ${deletingProduct.sku} · this console has no archive, so the row is gone for good.`}
+          onClose={() => setDeletingProduct(null)}
+          width="max-w-md"
+        >
+          <div className="rounded-xl bg-rose-50 border border-rose-200 px-4 py-3.5 flex items-start gap-3">
+            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+            <p className="text-[11px] text-rose-800 leading-relaxed">
+              Removing <strong className="font-semibold">"{deletingProduct.name}"</strong> drops it from this catalog: the
+              table, the stock pills and every KPI figure above all sum from the rows that remain.
             </p>
-
-            <div className="mt-6 flex items-center justify-end gap-2.5">
-              <button
-                type="button"
-                onClick={() => setDeletingProduct(null)}
-                className="px-4 py-2 border border-slate-200 text-slate-700 hover:bg-slate-50 rounded-xl font-medium text-xs cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() => handleDeleteProduct(deletingProduct.id)}
-                className="px-5 py-2 bg-[#ba1a1a] hover:bg-[#991515] text-white rounded-xl font-semibold text-xs shadow-xs cursor-pointer"
-              >
-                Delete Product
-              </button>
-            </div>
           </div>
-        </div>
+          <ModalFoot note="Orders already placed against this SKU are untouched.">
+            <CancelButton onClick={() => setDeletingProduct(null)} />
+            <button
+              type="button"
+              onClick={() => handleDeleteProduct(deletingProduct.id)}
+              className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-lg font-bold text-xs shadow-xs cursor-pointer transition-colors"
+            >
+              Delete Product
+            </button>
+          </ModalFoot>
+        </Modal>
       )}
     </div>
   );

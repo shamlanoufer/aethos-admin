@@ -18,11 +18,12 @@ import {
   X,
   RotateCcw,
 } from 'lucide-react';
+import { NO_AVATAR, OPERATOR } from './operator';
 
 // ------------------------------------------------------------------ component contract
 
 interface ProfileProps {
-  /** Active avatar: an image path or a staged data URL - the literal 'AC' means default initials, no photo. */
+  /** Active avatar: an image path or a staged data URL - NO_AVATAR means default initials, no photo. */
   currentAvatar: string;
   /** Commits an avatar upward; Dashboard mirrors it into localStorage so a fresh mount restores it. */
   onAvatarChange: (newAvatar: string) => void;
@@ -46,7 +47,7 @@ export default function Profile({
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Shipped headshot: the target of "Restore Headshot" and the onError fallback below.
-  const defaultHeadshot = '/assets/brand/alex_chen_headshot.png';
+  const defaultHeadshot = OPERATOR.headshot;
 
   // ------------------------------------------------------------------ file staging (picker and dropzone)
 
@@ -101,12 +102,12 @@ export default function Profile({
 
   // ------------------------------------------------------------------ publish, revert and read-only guards
 
-  // 'AC' is the initials sentinel the shell renders as the default tile; staged and committed value move together.
+  // NO_AVATAR is the initials sentinel the shell renders as the default tile; staged and committed value move together.
   const handleConfirmRemove = () => {
-    setPreviewAvatar('AC');
-    onAvatarChange('AC');
+    setPreviewAvatar(NO_AVATAR);
+    onAvatarChange(NO_AVATAR);
     setRemoveModalOpen(false);
-    showToast('Profile photo removed. Reverted to default initials (AC). Audit event IAM_AVATAR_REVOKED recorded.');
+    showToast(`Profile photo removed. Reverted to default initials (${OPERATOR.initials}). Audit event IAM_AVATAR_REVOKED recorded.`);
   };
 
   // Skips the staged/Save flow entirely - the restore is applied to the shell on click.
@@ -183,11 +184,11 @@ export default function Profile({
             {/* Active Operational Headshot Card */}
             <div className="mt-5 border border-slate-200/90 rounded-xl overflow-hidden flex flex-col sm:flex-row items-center sm:items-stretch bg-white">
               <div className="w-36 h-48 sm:w-44 sm:h-52 shrink-0 bg-slate-100 overflow-hidden relative flex items-center justify-center">
-                {/* The staged value drives the tile: 'AC' renders the initials block, anything else is an <img> src */}
-                {previewAvatar === 'AC' ? (
+                {/* The staged value drives the tile: NO_AVATAR renders the initials block, anything else is an <img> src */}
+                {previewAvatar === NO_AVATAR ? (
                   <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-[#094777] to-[#052945] text-white p-4 text-center">
                     <div className="w-16 h-16 rounded-full bg-white/10 border border-white/20 flex items-center justify-center text-2xl font-bold tracking-wider mb-2">
-                      AC
+                      {OPERATOR.initials}
                     </div>
                     <div className="text-[10px] uppercase font-bold tracking-wider text-slate-300">
                       Default Initials
@@ -218,9 +219,9 @@ export default function Profile({
                   <div className="text-[10px] text-slate-400 font-semibold tracking-wider uppercase mt-1.5 leading-relaxed">
                     PNG, JPG, OR WEBP. MAXIMUM FILE SIZE 5MB. RECOMMENDED MINIMUM RESOLUTION 400×400PX SQUARE.
                   </div>
-                  {previewAvatar === 'AC' && (
+                  {previewAvatar === NO_AVATAR && (
                     <div className="mt-2 inline-flex items-center gap-1.5 px-2 py-0.5 bg-amber-50 text-amber-700 border border-amber-200/60 rounded text-[10px] font-medium">
-                      <span>Identity reverted to default initials (AC)</span>
+                      <span>Identity reverted to default initials ({OPERATOR.initials})</span>
                     </div>
                   )}
                 </div>
@@ -237,7 +238,7 @@ export default function Profile({
                   </button>
 
                   {/* Remove and restore are the two states of the same slot: initials offer restore, a photo offers removal */}
-                  {previewAvatar === 'AC' ? (
+                  {previewAvatar === NO_AVATAR ? (
                     <button
                       type="button"
                       onClick={handleRestoreDefaultHeadshot}
@@ -345,7 +346,7 @@ export default function Profile({
                   </span>
                 </div>
                 <div className="bg-[#f5f5f4] border border-slate-200/80 rounded-lg px-3.5 py-2 text-xs font-medium text-slate-800 flex items-center justify-between select-none">
-                  <span>Alex Chen</span>
+                  <span>{OPERATOR.name}</span>
                   <BadgeCheck className="w-4 h-4 text-slate-400" />
                 </div>
               </div>
@@ -364,7 +365,7 @@ export default function Profile({
                   </span>
                 </div>
                 <div className="bg-[#f5f5f4] border border-slate-200/80 rounded-lg px-3.5 py-2 text-xs font-medium text-slate-800 flex items-center justify-between select-none">
-                  <span>alex.chen@allinone-commerce.internal</span>
+                  <span>{OPERATOR.email}</span>
                   <Mail className="w-3.5 h-3.5 text-slate-400" />
                 </div>
               </div>
@@ -411,9 +412,9 @@ export default function Profile({
                 <div className="bg-[#f5f5f4] border border-slate-200/80 rounded-lg px-3.5 py-2.5 flex items-center justify-between select-none">
                   <div className="flex items-center gap-2 text-xs font-semibold text-slate-800">
                     <Store className="w-4 h-4 text-slate-600" />
-                    <span>Flagship Store - US East (Cluster 01)</span>
+                    <span>{OPERATOR.node}</span>
                   </div>
-                  <span className="text-[11px] text-slate-500 font-mono font-medium">US-EAST</span>
+                  <span className="text-[11px] text-slate-500 font-mono font-medium">{OPERATOR.nodeCode}</span>
                 </div>
               </div>
 
@@ -477,7 +478,7 @@ export default function Profile({
 
             {/* Body */}
             <p className="text-xs sm:text-[13px] text-slate-600 leading-relaxed mt-4">
-              Are you sure you want to remove your active profile photo? Your account will revert to default initials <strong className="font-semibold text-slate-900">(AC)</strong> across all administrative surfaces, audit logs, and team mentions.
+              Are you sure you want to remove your active profile photo? Your account will revert to default initials <strong className="font-semibold text-slate-900">({OPERATOR.initials})</strong> across all administrative surfaces, audit logs, and team mentions.
             </p>
 
             {/* Audit log callout */}

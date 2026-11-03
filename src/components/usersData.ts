@@ -200,9 +200,31 @@ export interface User {
   orderValue: number;
   /** Payment rail label surfaced in the audit "Order Placed" row. */
   orderRail: string;
+  /** Profile photo as a src. Set only by an administrator at account creation; storefront accounts fall back to CUSTOMER_PHOTOS. */
+  avatar?: string;
   profile?: Profile;
   events?: UserEvent[];
 }
+
+/**
+ * Mirrored portraits for accounts the shopper already gave a photo, keyed by account id. The console never writes
+ * these - it only shows what the storefront holds - so an administrator can open a photo but not replace it. Each
+ * entry needs the file present in public/assets/customers/ (the path is fetched as-is, so a missing file silently
+ * falls back to the monogram). Accounts not listed here render their monogram, which is what an account without a
+ * photo should look like. Add a shopper's portrait with one line plus one file.
+ */
+export const CUSTOMER_PHOTOS: Record<string, string> = {
+  'USR-98241': '/assets/customers/usr-98241.png',
+};
+
+/** The photo to draw for an account: the administrator's upload wins, then the mirrored storefront portrait. */
+export const photoOf = (u: User): string => u.avatar || CUSTOMER_PHOTOS[u.id] || '';
+
+/**
+ * Who owns that picture. 'storefront' means the shopper set it on their own account, so the console mirrors it read
+ * only; 'admin' means the console staged it while creating the account and may still replace it; 'none' is a monogram.
+ */
+export const photoOwner = (u: User): 'admin' | 'storefront' | 'none' => (u.avatar ? 'admin' : CUSTOMER_PHOTOS[u.id] ? 'storefront' : 'none');
 
 /** One append-only audit-log row; `icon` picks the glyph and `tone` the chip color in the ledger. */
 export interface UserEvent {

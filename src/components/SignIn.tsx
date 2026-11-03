@@ -4,6 +4,7 @@
 // credential check, no token and no session storage, so this gate provides no real security of any kind.
 import React, { useState } from 'react';
 import { Eye, EyeOff, Shield, Loader2, AlertCircle } from 'lucide-react';
+import { OPERATOR } from './operator';
 
 // ------------------------------------------------------------------ component contract
 
@@ -15,8 +16,9 @@ interface SignInProps {
 export default function SignIn({ onSignInSuccess }: SignInProps) {
   // ------------------------------------------------------------------ form state
 
-  // Both fields ship pre-filled so a single click clears the mock check during demos.
-  const [emailOrUsername, setEmailOrUsername] = useState('you@example.com');
+  // Both fields ship pre-filled so a single click clears the mock check during demos - with the same
+  // identity every audit row is written under, so signing in and signing out name one operator.
+  const [emailOrUsername, setEmailOrUsername] = useState<string>(OPERATOR.email);
   const [password, setPassword] = useState('password');
   const [showPassword, setShowPassword] = useState(false);
   // Toggled by the checkbox but never read: no session or cookie is persisted anywhere in this mock.

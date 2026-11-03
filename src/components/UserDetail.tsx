@@ -29,7 +29,7 @@ import {
   UserCog,
   X,
 } from 'lucide-react';
-import { CancelButton, Chip, CopyButton, Modal, ModalFoot, T, fmtInt } from './ui';
+import { Avatar, AvatarPicker, CancelButton, Chip, CopyButton, Modal, ModalFoot, T, fmtInt } from './ui';
 import { useCrumbs } from './Crumbs';
 import { Order } from './ordersData';
 import { allOrders } from './refundsData';
@@ -50,6 +50,8 @@ import {
   aov,
   auditFor,
   joinedLabel,
+  photoOf,
+  photoOwner,
   profileFor,
   refundRate,
   tokenFor,
@@ -191,6 +193,10 @@ export default function UserDetail({ showToast, user, nextId, isDuplicate, onCan
   const [resetPw, setResetPw] = useState(false);
   const [revoke2fa, setRevoke2fa] = useState(false);
   const [addressOpen, setAddressOpen] = useState(false);
+  // Working copy of the photo the console is allowed to write: an invite starts blank, an account the console
+  // photographed starts from its stored upload. Storefront-mirrored pictures never enter this state.
+  const [photo, setPhoto] = useState(user?.avatar ?? '');
+  const [photoView, setPhotoView] = useState(false);
   const [segmentDraft, setSegmentDraft] = useState('');
   const [eraseOpen, setEraseOpen] = useState(false);
   const [eraseText, setEraseText] = useState('');
@@ -248,6 +254,8 @@ export default function UserDetail({ showToast, user, nextId, isDuplicate, onCan
         tier,
         b2b: b2b && tier !== 'standard',
         profile: p,
+        // Only a picture the console staged is rewritten here; a storefront mirror is read-only and stays untouched.
+        ...(photoOwner(user) === 'admin' ? { avatar: photo } : {}),
       });
       log({
         id: `${user.id}-save-${Date.now()}`,
@@ -290,6 +298,8 @@ export default function UserDetail({ showToast, user, nextId, isDuplicate, onCan
       orderValue: 0,
       orderRail: 'No rail attached',
       profile: p,
+      // Empty string means "no photo", which photoOf() renders as the monogram; nothing is staged without one.
+      avatar: photo,
     };
     onCreate(created);
   };
@@ -341,15 +351,38 @@ export default function UserDetail({ showToast, user, nextId, isDuplicate, onCan
 
   // ------------------------------------------------------------------ render branches (card panels)
 
+  // A saved account's photo is the shopper's own storefront profile: the console mirrors it and can only open the
+  // viewer, never replace it. An invite has no mirrored file, so its disc shows whatever the picker stages below.
+  const savedPhoto = user ? photoOf(user) : '';
+  // Ownership decides the control: a picture the console staged while creating the account may still be replaced,
+  // one mirrored from the shopper's own profile is view-only, and an invite starts with nothing.
+  const owned = user ? photoOwner(user) : 'none';
+  const editable = isNew || owned === 'admin';
+  const shownPhoto = editable ? photo : savedPhoto;
+  const viewPhoto = shownPhoto !== '';
+  /** Two-letter monogram from the typed names, shared by the header disc and the photo panel's fallback. */
+  const monogram = (p.first[0] ?? 'N') + (p.last[0] ?? '');
+  /**
+   * Name to show the photo controls. Built from the typed fields rather than `user` so it works while a new account
+   * is still unsaved - an invite has no `user` row to read.
+   */
+  const displayName = isNew ? 'New account' : `${p.first} ${p.last}`.trim() || 'Untitled Account';
+
   const header = (
     <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
       <div className="flex items-start gap-3.5">
         <button onClick={onCancel} title="Back to Users" className="mt-1.5 w-8 h-8 rounded-lg bg-white border border-slate-200 text-slate-500 hover:text-[#094777] flex items-center justify-center cursor-pointer">
           <ChevronLeft className="w-4 h-4" />
         </button>
-        <span className="w-11 h-11 rounded-xl bg-[#094777] text-white text-sm font-extrabold flex items-center justify-center shrink-0 mt-0.5">
-          {(p.first[0] ?? 'N') + (p.last[0] ?? '')}
-        </span>
+        <Avatar
+          src={shownPhoto}
+          initials={monogram}
+          tone="bg-[#094777] text-white"
+          box="w-11 h-11 text-sm font-extrabold"
+          name={displayName}
+          onClick={viewPhoto ? () => setPhotoView(true) : undefined}
+          title={viewPhoto ? 'View the profile photo' : undefined}
+        />
         <div className="min-w-0">
           <h2 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight flex items-center gap-2">
             {isNew ? 'Add New User' : `${p.first} ${p.last}`.trim() || 'Untitled Account'}
@@ -485,6 +518,44 @@ export default function UserDetail({ showToast, user, nextId, isDuplicate, onCan
             </Field>
           )}
         </div>
+      </div>
+      <div className="mt-4">
+        <Field
+          label="Profile Photo"
+          aside={editable ? undefined : <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">View only</span>}
+        >
+          {editable ? (
+            // The console owns this picture - it staged the upload when the account was created - so replacing it here
+            // is honest. It lands on the row only when the account is created or saved.
+            <AvatarPicker
+              src={photo}
+              initials={monogram}
+              name={`${p.first} ${p.last}`.trim() || 'New account'}
+              onChange={(v) => {
+                setPhoto(v);
+                setDirty(true);
+              }}
+              showToast={showToast}
+            />
+          ) : (
+            <span className="flex items-center gap-3">
+              <Avatar
+                src={savedPhoto}
+                initials={monogram}
+                tone="bg-[#094777] text-white"
+                box="w-16 h-16 text-base font-extrabold"
+                name={displayName}
+                onClick={viewPhoto ? () => setPhotoView(true) : undefined}
+                title={viewPhoto ? 'View the full-size profile photo' : undefined}
+              />
+              <span className="text-[11px] text-slate-500 max-w-md">
+                {savedPhoto
+                  ? "Mirrored from the shopper's own storefront account. An administrator can open it but cannot replace it here - only the customer changes their profile picture."
+                  : 'No photo on this account. The shopper sets one from their storefront profile; the console has no control that writes it.'}
+              </span>
+            </span>
+          )}
+        </Field>
       </div>
       <div className="mt-4">
         <Field label="Internal Backoffice Notes (Private to Admin)">
@@ -1228,6 +1299,27 @@ export default function UserDetail({ showToast, user, nextId, isDuplicate, onCan
             >
               <Copy className="w-3.5 h-3.5" />
               Copy Entry
+            </button>
+          </ModalFoot>
+        </Modal>
+      )}
+
+      {/* Same viewer for both ownership cases; only the caption changes, since a mirrored picture and a console-staged
+          one are different promises about who can replace it. */}
+      {photoView && shownPhoto !== '' && (
+        <Modal title="Profile Photo" sub={`${displayName}${isNew ? '' : ` · ${p.email}`}`} onClose={() => setPhotoView(false)} width="max-w-md">
+          <div className="flex flex-col items-center gap-4 py-2">
+            <img src={shownPhoto} alt={`${displayName} profile photo`} className="w-44 h-44 rounded-full object-cover border border-slate-200" />
+            <p className="text-[11px] text-slate-500 text-center max-w-sm">
+              {editable
+                ? 'Staged by the console while this account was set up. Replace or remove it from the Profile Photo field; nothing lands on the account until the record is saved.'
+                : "Read-only mirror of the picture on the customer's own storefront account. Replacing it here would overwrite a choice the customer made, so the console offers no control that does."}
+            </p>
+          </div>
+          <ModalFoot note={editable ? 'The photo is written with the account when you save.' : 'The account keeps whatever photo the storefront holds.'}>
+            <button onClick={() => setPhotoView(false)} className={T.solidBtn}>
+              <Check className="w-3.5 h-3.5" />
+              Close
             </button>
           </ModalFoot>
         </Modal>

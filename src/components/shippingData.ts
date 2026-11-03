@@ -2,6 +2,7 @@
 // Shipping.tsx is its only importer; it seeds the whole screen: carriers, zones, rules, queue, webhooks.
 // Seeded records derive from ordersData's deterministic seed()/pick(), so every reload shows the same data.
 import { fmtInt, fmtLkr, pick, seed } from './ordersData';
+import { ACTOR } from './operator';
 
 // Re-export the formatters so the screen gets currency/integer units from one module.
 export { fmtInt, fmtLkr };
@@ -11,7 +12,7 @@ export { fmtInt, fmtLkr };
 export const SHIPPING_NOW = Date.UTC(2024, 9, 24, 15, 3);
 
 /** Acting admin identity shown in modal footers and the carrier enable/disable confirmation. */
-export const OPERATOR = 'Marcus George (Super Admin)';
+export const OPERATOR = ACTOR;
 
 /** Fulfilment hubs already used by the Orders screen, reused so carriers point at real nodes. */
 export const HUBS = ['Colombo Central', 'Galle Fort Depot', 'Kandy Hillcrest Annex', 'Negombo Port Freight City'];

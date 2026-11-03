@@ -470,13 +470,29 @@ export function BulkBar({ children }: { children: React.ReactNode }) {
   );
 }
 
-/** Translucent white action button for the BulkBar; `tone='rose'` renders the red destructive variant. */
-export function BulkButton({ children, onClick, tone }: { children: React.ReactNode; onClick: () => void; tone?: 'rose' }) {
+/** Translucent white action button for the BulkBar; `tone='rose'` renders the red destructive variant. `disabled` keeps a control that cannot act visible but inert, with `title` carrying the reason. */
+export function BulkButton({
+  children,
+  onClick,
+  tone,
+  disabled,
+  title,
+}: {
+  children: React.ReactNode;
+  onClick: () => void;
+  tone?: 'rose';
+  disabled?: boolean;
+  title?: string;
+}) {
   return (
     <button
       onClick={onClick}
-      className={`px-2.5 py-1 rounded-lg cursor-pointer ${
-        tone === 'rose' ? 'bg-rose-500/90 hover:bg-rose-500 text-white' : 'bg-white/15 hover:bg-white/25 text-white'
+      disabled={disabled}
+      title={title}
+      className={`px-2.5 py-1 rounded-lg ${
+        disabled
+          ? 'bg-white/10 text-white/40 cursor-not-allowed'
+          : `cursor-pointer ${tone === 'rose' ? 'bg-rose-500/90 hover:bg-rose-500 text-white' : 'bg-white/15 hover:bg-white/25 text-white'}`
       }`}
     >
       {children}
@@ -676,6 +692,56 @@ export function AvatarPicker({
         )}
       </span>
     </span>
+  );
+}
+
+/**
+ * Read-only profile disc: the initials `tone`-coloured monogram with a photo laid over it once the photo has
+ * actually loaded. Tracking the loaded and failed srcs (instead of one boolean) means swapping in a new file
+ * re-probes cleanly, and a portrait that is missing from disk silently keeps the monogram rather than flashing a
+ * broken-image icon. Pass `onClick` to make the disc a control, e.g. opening the account it belongs to.
+ */
+export function Avatar({
+  src,
+  initials,
+  tone,
+  box,
+  name,
+  onClick,
+  title,
+}: {
+  src: string;
+  initials: string;
+  tone: string;
+  box: string;
+  name: string;
+  onClick?: () => void;
+  title?: string;
+}) {
+  const [loaded, setLoaded] = useState('');
+  const [broken, setBroken] = useState('');
+  const disc = (
+    <>
+      <span className={`${box} rounded-full ${tone} font-bold flex items-center justify-center`}>{initials}</span>
+      {src !== '' && src !== broken && (
+        <img
+          src={src}
+          alt={`${name} profile photo`}
+          onLoad={() => setLoaded(src)}
+          onError={() => setBroken(src)}
+          className={`absolute inset-0 ${box} rounded-full object-cover border border-slate-200 transition-opacity duration-200 ${
+            loaded === src ? 'opacity-100' : 'opacity-0'
+          }`}
+        />
+      )}
+    </>
+  );
+  return onClick ? (
+    <button onClick={onClick} title={title} className="relative inline-flex shrink-0 cursor-pointer">
+      {disc}
+    </button>
+  ) : (
+    <span className="relative inline-flex shrink-0">{disc}</span>
   );
 }
 
