@@ -637,6 +637,125 @@ export const initialStoreNodes = (): StoreNode[] => [
 /** Node kinds offered when a new hub is registered. */
 export const NODE_KINDS = ['Retail POS + Micro-warehouse', 'Primary Global Warehouse', 'Retail Boutique POS', 'Distribution Micro-hub', 'Returns & QC Depot'];
 
+// ------------------------------------------------------------------ store staff roster
+
+/**
+ * One associate on the store roster. `storeId` points at a real `StoreNode` id from this module, or is null when
+ * the seat is unassigned; it is never a free-text location, so an assignment cannot drift onto a phantom store.
+ * `role` is drawn from STAFF_ROLES and `joined` is an ISO date (YYYY-MM-DD) kept as a string because the console
+ * never stamps it with a wall-clock time. `avatar` is optional; empty renders the navy monogram in the list.
+ */
+export interface Employee {
+  id: string;
+  name: string;
+  email: string;
+  phone: string;
+  role: string;
+  /** The fulfilment node the associate works out of, or null when they are on the depot bench. */
+  storeId: string | null;
+  status: EmployeeStatus;
+  /** ISO date (YYYY-MM-DD) the associate joined. */
+  joined: string;
+  /** Profile photo path or data URL; '' falls back to the initials monogram. */
+  avatar: string;
+}
+
+/** Roster lifecycle. `terminated` is the historical state a removal leaves behind. */
+export type EmployeeStatus = 'active' | 'leave' | 'terminated';
+
+/** The one job title that keeps a store manager-led; the managerless guard keys off exactly this. */
+export const MANAGER_ROLE = 'Store Manager';
+
+/** Job titles the roster uses, matching the vocabulary already on the Roles & Permissions screen. */
+export const STAFF_ROLES = [
+  'Store Manager',
+  'Sales Associate',
+  'Inventory Specialist',
+  'Visual Merchandiser',
+  'Customer Service Rep',
+  'Loss Prevention Officer',
+  'E-commerce Coordinator',
+];
+
+/** Chip, dot and label copy per status, shaped like STATUS_META so the roster reads like the rest of the console. */
+export const EMPLOYEE_STATUS: Record<EmployeeStatus, { label: string; chip: string; dot: string }> = {
+  active: { label: 'Active', chip: 'bg-emerald-50 text-emerald-700', dot: 'bg-emerald-500' },
+  leave: { label: 'On Leave', chip: 'bg-amber-50 text-amber-800', dot: 'bg-amber-500' },
+  terminated: { label: 'Terminated', chip: 'bg-slate-200 text-slate-600', dot: 'bg-slate-400' },
+};
+
+export const EMPLOYEE_STATUS_KEYS: EmployeeStatus[] = ['active', 'leave', 'terminated'];
+
+/**
+ * The seeded roster, spread across the three real fulfilment nodes plus an unassigned bench.
+ * Every node carries at least one active Store Manager so the managerless guard has something to defend, and the
+ * three open seats (two floor associates and a manager) make the assign flow demonstrable. Personas reuse the
+ * console's existing names where they already appear in the ledger (Nuwan Perera, Amara Silva).
+ */
+export const initialEmployees = (): Employee[] => [
+  // SoHo Flagship (#NODE-US-01)
+  { id: 'emp-1', name: 'Priya Fernando', email: 'priya.fernando@aethos.retail', phone: '+1 (212) 555-0140', role: MANAGER_ROLE, storeId: 'soho', status: 'active', joined: '2020-06-01', avatar: '' },
+  { id: 'emp-2', name: 'Daniel Whitfield', email: 'daniel.whitfield@aethos.retail', phone: '+1 (212) 555-0141', role: 'Sales Associate', storeId: 'soho', status: 'active', joined: '2023-02-20', avatar: '' },
+  { id: 'emp-3', name: 'Sofia Reyes', email: 'sofia.reyes@aethos.retail', phone: '+1 (212) 555-0142', role: 'Visual Merchandiser', storeId: 'soho', status: 'leave', joined: '2022-09-05', avatar: '' },
+
+  // Central Logistics Hub (#NODE-LK-01)
+  { id: 'emp-4', name: 'Nuwan Perera', email: 'nuwan.perera@aethos.retail', phone: '+94 77 214 5590', role: MANAGER_ROLE, storeId: 'central', status: 'active', joined: '2019-11-11', avatar: '' },
+  { id: 'emp-5', name: 'Amara Silva', email: 'amara.silva@aethos.retail', phone: '+94 76 502 3318', role: 'Inventory Specialist', storeId: 'central', status: 'active', joined: '2021-07-19', avatar: '' },
+  { id: 'emp-6', name: 'Kavindu Bandara', email: 'kavindu.bandara@aethos.retail', phone: '+94 71 838 2045', role: 'Loss Prevention Officer', storeId: 'central', status: 'active', joined: '2023-05-02', avatar: '' },
+  { id: 'emp-7', name: 'Tharushi Peiris', email: 'tharushi.peiris@aethos.retail', phone: '+94 77 641 9002', role: 'Sales Associate', storeId: 'central', status: 'leave', joined: '2020-01-13', avatar: '' },
+  { id: 'emp-8', name: 'Rajitha Gunawardena', email: 'rajitha.gunawardena@aethos.retail', phone: '+94 76 118 7740', role: 'E-commerce Coordinator', storeId: null, status: 'terminated', joined: '2018-03-22', avatar: '' },
+
+  // Galleria Store (#NODE-LK-02)
+  { id: 'emp-9', name: 'Malith Jayasuriya', email: 'malith.jayasuriya@aethos.retail', phone: '+94 77 903 1180', role: MANAGER_ROLE, storeId: 'galleria', status: 'active', joined: '2021-02-08', avatar: '' },
+  { id: 'emp-10', name: 'Nethmi Karunaratne', email: 'nethmi.karunaratne@aethos.retail', phone: '+94 71 447 6620', role: 'Sales Associate', storeId: 'galleria', status: 'active', joined: '2023-08-25', avatar: '' },
+  { id: 'emp-11', name: 'Isura Rathnayake', email: 'isura.rathnayake@aethos.retail', phone: '+94 76 355 8801', role: 'Customer Service Rep', storeId: 'galleria', status: 'leave', joined: '2022-04-17', avatar: '' },
+
+  // Unassigned bench · depot
+  { id: 'emp-12', name: 'Ashin De Silva', email: 'ashin.desilva@aethos.retail', phone: '+94 77 526 0093', role: 'Sales Associate', storeId: null, status: 'active', joined: '2024-01-10', avatar: '' },
+  { id: 'emp-13', name: 'Farhan Rahim', email: 'farhan.rahim@aethos.retail', phone: '+94 76 772 4159', role: 'Inventory Specialist', storeId: null, status: 'active', joined: '2023-11-28', avatar: '' },
+  { id: 'emp-14', name: 'Chloe Bennett', email: 'chloe.bennett@aethos.retail', phone: '+1 (646) 555-0118', role: MANAGER_ROLE, storeId: null, status: 'leave', joined: '2019-05-30', avatar: '' },
+];
+
+/** An associate is present on a store's roster when they are assigned to it and have not been terminated. */
+const presentAt = (storeId: string | null, e: Employee): boolean => e.storeId === storeId && e.status !== 'terminated';
+
+/** Headcount actually working out of a node, derived from the roster so the store row never quotes a stale number. */
+export const headcountOf = (storeId: string, list: Employee[]): number => list.filter((e) => presentAt(storeId, e)).length;
+
+/** Managers still holding a node (active or on leave); the guard uses this to decide whether a seat can be emptied. */
+export const managerCountOf = (storeId: string, list: Employee[]): number =>
+  list.filter((e) => presentAt(storeId, e) && e.role === MANAGER_ROLE).length;
+
+export const isManager = (e: Employee): boolean => e.role === MANAGER_ROLE;
+
+/** Count of associates on the depot bench (no node yet), for the unassigned filter and empty states. */
+export const unassignedCount = (list: Employee[]): number => list.filter((e) => e.storeId === null).length;
+
+/** Roles actually held by the roster, so the Role filter never lists a title that returns nothing. */
+export const rolesInUse = (list: Employee[]): string[] => STAFF_ROLES.filter((r) => list.some((e) => e.role === r));
+
+/** Monogram for the roster's avatar disc: up to two leading letters, matching the console's other initials tiles. */
+export const initialsOf = (name: string): string =>
+  name
+    .split(' ')
+    .filter((w) => /[A-Za-z]/.test(w[0] ?? ''))
+    .slice(0, 2)
+    .map((w) => w[0].toUpperCase())
+    .join('');
+
+/** "1 Jun 2020" reading of a joined ISO date; returns the raw string when it does not parse. */
+export const joinedLabel = (iso: string): string => {
+  const d = new Date(`${iso}T00:00:00Z`);
+  if (Number.isNaN(d.getTime())) return iso;
+  return `${d.getUTCDate()} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getUTCMonth()]} ${d.getUTCFullYear()}`;
+};
+
+/** Next free roster id, counted from the highest existing one so a deleted seat is never re-issued by accident. */
+export const nextEmployeeId = (list: Employee[]): string => {
+  const max = list.reduce((a, e) => Math.max(a, Number(e.id.replace(/^emp-/, '')) || 0), 0);
+  return `emp-${max + 1}`;
+};
+
 /** Idle minutes before the console drops a session, per clearance tier. */
 export const SUPER_IDLE = [
   { key: '10', label: '10 minutes (Maximum Restriction)' },

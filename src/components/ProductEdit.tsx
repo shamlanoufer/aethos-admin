@@ -19,6 +19,7 @@ import {
   ShoppingCart,
   Star,
   Info,
+  ImageIcon,
   SlidersHorizontal,
   ExternalLink,
   ChevronDown,
@@ -26,7 +27,7 @@ import {
   AlertTriangle,
   Sparkles,
 } from 'lucide-react';
-import { EmptyRow, T } from './ui';
+import { EmptyRow, Switch, T } from './ui';
 import { useCrumbs } from './Crumbs';
 
 // ------------------------------------------------------------------ saved row shape
@@ -68,6 +69,17 @@ interface ProductEditProps {
   onDelete?: (id: string) => void;
   showToast: (msg: string) => void;
 }
+
+// ------------------------------------------------------------------ search listing budgets
+// the two caps are what Google's own listing UI displays, so the counters measure against them
+const META_TITLE_MAX = 60;
+const META_DESC_MAX = 155;
+// storefront host and /product/:slug route taken from the banner deep-link table, so the path the panel prints is the real one
+const STOREFRONT_HOST = 'aethos.lk';
+
+/** Slug the storefront router accepts: lowercase letters, digits and hyphens, no leading or trailing hyphen. */
+const slugify = (raw: string) =>
+  raw.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
 
 export default function ProductEdit({
   initialProduct,
@@ -253,6 +265,20 @@ export default function ProductEdit({
   const [newCollectionInput, setNewCollectionInput] = useState('');
   const [showAddCollection, setShowAddCollection] = useState(false);
 
+  // ------------------------------------------------------------------ search engine listing fields
+  // SEO fields; none of them reach the saved ProductItem row, because the catalog shape has no columns for them
+  // the row has no stored meta title, so this opens blank and the snippet shows the fallback it documents
+  const [seoMetaTitle, setSeoMetaTitle] = useState('');
+  // the description tag seeds from the description this editor already shows, never from invented copy
+  const [seoMetaDescription, setSeoMetaDescription] = useState(fullDescription);
+  // the slug mirrors the product title until the operator types in this box, which hands ownership to it
+  const [seoSlugManual, setSeoSlugManual] = useState('');
+  const [seoSlugOwned, setSeoSlugOwned] = useState(false);
+  // index + follow versus noindex; the row's own status decides whether this is editable (see seoIsLive below)
+  const [seoIndexable, setSeoIndexable] = useState(true);
+  // position into this product's own gallery, not a separate asset list
+  const [seoShareImage, setSeoShareImage] = useState(0);
+
   // Danger zone modal
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
 
@@ -275,6 +301,48 @@ export default function ProductEdit({
   const discountVal = parseFloat(discountPercent) || 0;
   const savingsAmount = (retailNum * (discountVal / 100));
   const discountedSellingPrice = retailNum - savingsAmount;
+
+  // ------------------------------------------------------------------ derived seo values
+  // every number and string below is measured off what the operator actually typed, so nothing can drift from the fields
+  const derivedSeoSlug = slugify(productTitle);
+  // owned means the manual text wins; otherwise the slug keeps tracking the title keystroke by keystroke
+  const seoSlug = seoSlugOwned ? seoSlugManual : derivedSeoSlug;
+  // the first broken rule wins, so the message always names the real problem with this string
+  const slugProblem =
+    seoSlug === ''
+      ? seoSlugOwned
+        ? 'Empty — this box is owned by hand, so it no longer follows the product title.'
+        : 'Nothing to route yet — the auto slug mirrors the product title, which has no text.'
+      : /\s/.test(seoSlug)
+      ? 'Spaces are not allowed — join the words with single hyphens.'
+      : seoSlug !== seoSlug.toLowerCase()
+      ? 'Lowercase only — a capital letter would be a second URL for the same page.'
+      : seoSlug.startsWith('-') || seoSlug.endsWith('-')
+      ? 'A hyphen cannot start or end the slug.'
+      : /[^a-z0-9-]/.test(seoSlug)
+      ? 'Only letters a-z, digits 0-9 and hyphens are allowed.'
+      : '';
+  // an untouched auto slug is only blank because no title has been typed, which reads as a hint and not a mistake
+  const slugError = slugProblem && !(seoSlug === '' && !seoSlugOwned) ? slugProblem : '';
+  // live character counts against the display caps; the over-budget warning below fires only once the string truly exceeds it
+  const metaTitleLen = seoMetaTitle.length;
+  const metaDescLen = seoMetaDescription.length;
+  // the snippet headline is the meta title, or the product name exactly as the storefront would fall back
+  const previewTitle = seoMetaTitle.trim() || productTitle.trim();
+  // clipped at the same budget the counter measures, on the last whole word that still fits
+  const descriptionClipped = seoMetaDescription.slice(0, META_DESC_MAX);
+  const previewDescription =
+    seoMetaDescription.length > META_DESC_MAX
+      ? `${descriptionClipped.replace(/\s+\S*$/, '') || descriptionClipped}…`
+      : seoMetaDescription;
+  // the share card can only offer this product's own gallery, i.e. the media slots the gallery card holds
+  const galleryImages = images.filter((imgUrl) => imgUrl !== '');
+  // removing gallery slots can leave the stored position past the end, so the pick falls back to the first image
+  const shareImageIndex = seoShareImage < galleryImages.length ? seoShareImage : 0;
+  const shareImageUrl = galleryImages[shareImageIndex] ?? '';
+  // the row's saved status is the only publish truth this editor has — there is no status control here — so the panel reads it
+  const seoStatusLabel = initialProduct?.status ?? 'Active';
+  const seoIsLive = seoStatusLabel === 'Active';
 
   // ------------------------------------------------------------------ build/save handler
   // Handle Save
@@ -346,8 +414,8 @@ export default function ProductEdit({
   ]);
 
   // ------------------------------------------------------------------ render
-  // one flat tree: the left column stacks six editor cards, the right column the preview, taxonomy and the
-  // danger zone; the delete confirmation dialog mounts conditionally at the very end.
+  // one flat tree: the left column stacks six editor cards, the right column the preview, taxonomy, search listing
+  // and the danger zone; the delete confirmation dialog mounts conditionally at the very end.
   return (
     <div className="space-y-6 pb-16 animate-in fade-in duration-150">
       {/* Top Header matching Edit_257de33b.png — the flow trail lives in the pinned bar above */}
@@ -1766,6 +1834,235 @@ export default function ProductEdit({
                   </button>
                 )}
               </div>
+            </div>
+          </div>
+
+          {/* ------------------------------------------------------------------ search engine listing card */}
+          {/* Card: SEO panel required by the SRS — slug, meta title, meta description, snippet preview, share image, indexing */}
+          <div className="bg-white rounded-2xl border border-slate-200/90 p-5 shadow-[0_1px_3px_rgba(0,0,0,0.02)] space-y-4">
+            <div className="flex items-center gap-2 font-bold text-xs uppercase tracking-wider text-slate-800 border-b border-slate-100 pb-3">
+              <span className="w-2 h-2 rounded-xs bg-[#094777]" />
+              <h3>Search Engine Listing</h3>
+            </div>
+
+            {/* URL Slug */}
+            {/* the box mirrors the product title; typing in it takes ownership and only the reset link hands it back */}
+            <div>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="text-xs font-semibold text-slate-700">URL Slug</label>
+                {seoSlugOwned && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      // handing ownership back: the value re-derives from the product title on the next render
+                      setSeoSlugOwned(false);
+                      setSeoSlugManual('');
+                    }}
+                    className="flex items-center gap-1 text-[10px] font-semibold text-[#094777] hover:underline cursor-pointer"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>Auto from title</span>
+                  </button>
+                )}
+              </div>
+              <input
+                type="text"
+                value={seoSlug}
+                onChange={(e) => {
+                  setSeoSlugOwned(true);
+                  setSeoSlugManual(e.target.value);
+                }}
+                className={`w-full px-3.5 py-2 rounded-xl border text-xs font-mono font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#094777]/20 focus:border-[#094777] transition-all ${
+                  slugError ? 'border-rose-300' : 'border-slate-200'
+                }`}
+              />
+              {/* the storefront path is built from that same live slug, so the route printed is the route being written */}
+              <div className="flex items-center gap-1 text-[10px] font-mono text-slate-500 mt-1.5 min-w-0">
+                <span className="shrink-0 text-slate-400">https://{STOREFRONT_HOST}/product/</span>
+                <span className={`truncate ${slugError ? 'text-rose-600' : 'font-semibold text-[#094777]'}`}>
+                  {seoSlug || '—'}
+                </span>
+              </div>
+              {slugError ? (
+                <p className="text-[10px] font-semibold text-rose-600 mt-1">{slugError}</p>
+              ) : (
+                <p className="text-[10px] text-slate-400 mt-1">
+                  {seoSlugOwned
+                    ? 'Owned by hand — it stops following the product title until Auto from title is clicked.'
+                    : 'Auto-derived from the product title. Typing here takes ownership of it.'}
+                </p>
+              )}
+            </div>
+
+            {/* Meta Title */}
+            <div>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="text-xs font-semibold text-slate-700">Meta Title</label>
+                {/* the counter is the real length of the string in the box, rose only once that string is over the cap */}
+                <span
+                  className={`text-[10px] font-semibold ${
+                    metaTitleLen > META_TITLE_MAX ? 'text-rose-600' : 'text-slate-400'
+                  }`}
+                >
+                  {metaTitleLen} / {META_TITLE_MAX}
+                </span>
+              </div>
+              <input
+                type="text"
+                value={seoMetaTitle}
+                onChange={(e) => setSeoMetaTitle(e.target.value)}
+                className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-[#094777]/20 focus:border-[#094777] transition-all"
+              />
+              {metaTitleLen > META_TITLE_MAX ? (
+                <p className="text-[10px] font-semibold text-rose-600 mt-1">
+                  Truncates at {META_TITLE_MAX} characters — {metaTitleLen - META_TITLE_MAX} over budget.
+                </p>
+              ) : (
+                <p className="text-[10px] text-slate-400 mt-1">
+                  Left blank, the result headline below falls back to the product title.
+                </p>
+              )}
+            </div>
+
+            {/* Meta Description */}
+            <div>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="text-xs font-semibold text-slate-700">Meta Description</label>
+                <span
+                  className={`text-[10px] font-semibold ${
+                    metaDescLen > META_DESC_MAX ? 'text-rose-600' : 'text-slate-400'
+                  }`}
+                >
+                  {metaDescLen} / {META_DESC_MAX}
+                </span>
+              </div>
+              <textarea
+                rows={3}
+                value={seoMetaDescription}
+                onChange={(e) => setSeoMetaDescription(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs font-normal text-slate-700 leading-relaxed focus:outline-none focus:ring-2 focus:ring-[#094777]/20 focus:border-[#094777] transition-all"
+              />
+              {metaDescLen > META_DESC_MAX ? (
+                <p className="text-[10px] font-semibold text-rose-600 mt-1">
+                  Truncates at {META_DESC_MAX} characters — {metaDescLen - META_DESC_MAX} over budget; the snippet clips at
+                  the last whole word.
+                </p>
+              ) : (
+                <p className="text-[10px] text-slate-400 mt-1">
+                  The result body below uses this text, clipped at the cap above.
+                </p>
+              )}
+            </div>
+
+            {/* Search Snippet Preview */}
+            {/* every line mirrors the live fields above: the trail uses the real slug, the headline uses the meta title or the
+                product title, and the body clips at the same budget its counter measures */}
+            <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5 space-y-1.5">
+              <div className="flex items-center gap-1.5 text-[10px] text-slate-500 min-w-0">
+                <span className="w-4 h-4 rounded-full bg-[#094777] text-white text-[9px] font-bold flex items-center justify-center shrink-0">
+                  {STOREFRONT_HOST[0].toUpperCase()}
+                </span>
+                <span className="shrink-0 font-semibold text-slate-600">{STOREFRONT_HOST}</span>
+                <span className="shrink-0 text-slate-400">› product ›</span>
+                <span className={`font-mono truncate ${slugError ? 'text-rose-600' : 'text-slate-500'}`}>
+                  {seoSlug || '—'}
+                </span>
+              </div>
+
+              <h4
+                className={`text-sm font-semibold leading-snug break-words ${
+                  previewTitle ? 'text-[#094777]' : 'text-slate-400 italic font-medium'
+                }`}
+              >
+                {previewTitle || 'No headline until the product has a title'}
+              </h4>
+
+              {previewDescription ? (
+                <p className="text-[11px] text-slate-600 leading-relaxed break-words">{previewDescription}</p>
+              ) : (
+                <p className="text-[11px] text-slate-400 italic leading-relaxed">
+                  No description written — search results would quote this page's own text instead.
+                </p>
+              )}
+
+              <p className="text-[10px] text-center text-slate-400 italic pt-0.5">
+                Rendered from the values above — nothing here is placeholder copy
+              </p>
+            </div>
+
+            {/* Social Share Image */}
+            {/* only this product's own gallery images are offered, so an empty gallery leaves the picker inert with its reason */}
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">Social Share Image</label>
+              <div className="flex items-center gap-2.5">
+                <span className="w-10 h-10 rounded-lg border border-slate-200 bg-slate-100 shrink-0 overflow-hidden flex items-center justify-center">
+                  {shareImageUrl ? (
+                    <img src={shareImageUrl} alt="Selected share image" className="w-full h-full object-cover" />
+                  ) : (
+                    <ImageIcon className="w-4 h-4 text-slate-400" />
+                  )}
+                </span>
+                <select
+                  value={shareImageIndex}
+                  onChange={(e) => setSeoShareImage(Number(e.target.value))}
+                  disabled={galleryImages.length === 0}
+                  title={
+                    galleryImages.length === 0
+                      ? 'This product has no gallery image yet · add one in Media & Gallery first'
+                      : 'Only images already in this product gallery can be shared'
+                  }
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs font-medium text-slate-800 bg-white disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  {galleryImages.map((_, idx) => (
+                    <option key={idx} value={idx}>
+                      Gallery image {idx + 1}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <p className="text-[10px] text-slate-400 mt-1">
+                {galleryImages.length === 0
+                  ? 'Nothing to pick yet — the share card ships without an image until a gallery slot has one.'
+                  : `Shown when the product link is shared · picked from the ${galleryImages.length} image${
+                      galleryImages.length === 1 ? '' : 's'
+                    } in Media & Gallery.`}
+              </p>
+            </div>
+
+            {/* Indexing */}
+            {/* reads the publish state this screen already owns instead of adding a second draft/published switch */}
+            <div className="pt-3 border-t border-slate-100 space-y-2">
+              <div className="flex items-center justify-between gap-3">
+                <span className="min-w-0 text-[11px] font-semibold text-slate-700">
+                  Search Indexing
+                  <span className="block text-[10px] font-medium text-slate-400 mt-0.5">
+                    {seoIndexable
+                      ? 'Index, follow links — the page is eligible for search results.'
+                      : 'Noindex — crawlers are asked to drop this page from their index.'}
+                  </span>
+                </span>
+                <Switch
+                  on={seoIndexable}
+                  onClick={() => setSeoIndexable(!seoIndexable)}
+                  disabled={!seoIsLive}
+                  title={
+                    seoIsLive
+                      ? seoIndexable
+                        ? 'Switch to noindex this product page'
+                        : 'Switch this product page back to index, follow'
+                      : `Indexing applies to live products only · this row is saved as ${seoStatusLabel}`
+                  }
+                />
+              </div>
+
+              <p className="text-[10px] text-slate-500 flex items-start gap-1.5">
+                <span className={`w-1.5 h-1.5 rounded-full shrink-0 mt-1 ${seoIsLive ? 'bg-emerald-500' : 'bg-slate-400'}`} />
+                <span>
+                  {seoIsLive
+                    ? `Saved as ${seoStatusLabel}, so the choice applies to the live product page.`
+                    : `Locked while the row is saved as ${seoStatusLabel}; the indexing choice opens once it is Active.`}
+                </span>
+              </p>
             </div>
           </div>
 

@@ -5,7 +5,8 @@
 import React, { useState, useMemo } from 'react';
 import ProductEdit, { ProductItem } from './ProductEdit';
 import ProductAdd from './ProductAdd';
-import { CancelButton, CheckRow, EmptyRow, Modal, ModalFoot, T } from './ui';
+import { CancelButton, CheckRow, Chip, EmptyRow, Modal, ModalFoot, T } from './ui';
+import { buildDemand, savedOn, DEMAND_CALL_LABEL, type DemandCall } from './wishlistData';
 import {
   Plus,
   Download,
@@ -19,6 +20,7 @@ import {
   TrendingUp,
   AlertCircle,
   FileSpreadsheet,
+  Heart,
 } from 'lucide-react';
 
 // ------------------------------------------------------------------ screen props, view mode and seed catalogue
@@ -32,6 +34,25 @@ interface ProductsProps {
 
 // The valuation card is narrow, so it keeps the mock's compact 'M' form instead of a grouped seven-digit number.
 const compactLkr = (n: number) => `LKR ${(n / 1_000_000).toFixed(1)}M`;
+
+// Full grouped LKR price for the demand table's "saved then vs now" column; savers' prices are whole-unit figures.
+const lkr = (n: number) => `LKR ${Math.round(n).toLocaleString('en-US')}`;
+
+// Chip classes for the demand table, keyed off the same stock buckets and merchandising calls the catalog rows use.
+const STOCK_CHIP: Record<ProductItem['stockType'], { chip: string; dot: string; label: string }> = {
+  out: { chip: 'bg-rose-50 text-rose-700', dot: 'bg-rose-500', label: 'Out of stock' },
+  low: { chip: 'bg-amber-50 text-amber-700', dot: 'bg-amber-500', label: 'Low stock' },
+  in: { chip: 'bg-emerald-50 text-emerald-700', dot: 'bg-emerald-500', label: 'In stock' },
+};
+
+// The derived call rendered as a pill: rose for a restock gap, amber for a price that outran its savers.
+const CALL_CHIP: Record<DemandCall, { chip: string; dot: string }> = {
+  restock: { chip: 'bg-rose-50 text-rose-700', dot: 'bg-rose-500' },
+  'price-drop': { chip: 'bg-amber-50 text-amber-700', dot: 'bg-amber-500' },
+  demand: { chip: 'bg-[#094777]/10 text-[#094777]', dot: 'bg-[#094777]' },
+  converted: { chip: 'bg-emerald-50 text-emerald-700', dot: 'bg-emerald-500' },
+  dropped: { chip: 'bg-slate-100 text-slate-500', dot: 'bg-slate-400' },
+};
 
 export default function Products({ onBackToDashboard, showToast }: ProductsProps) {
   // Navigation / View state
@@ -404,6 +425,18 @@ export default function Products({ onBackToDashboard, showToast }: ProductsProps
       margin: value > 0 ? (profit / value) * 100 : 0,
     };
   }, [products]);
+
+  // ------------------------------------------------------------------ saved-item demand
+  // The merchandising read of the wishlist, joined to the live catalog so every figure reflects the rows that
+  // exist right now: delete a saved SKU and it drops out of this view too. buildDemand sums the same
+  // WISHLIST_ENTRIES array the customer panel reads, so the two can never disagree about a SKU's save count.
+  const demand = useMemo(
+    () =>
+      buildDemand(
+        products.map((p) => ({ sku: p.sku, name: p.name, rawPrice: p.rawPrice, stockCount: p.stockCount, stockType: p.stockType }))
+      ),
+    [products]
+  );
 
   // Pill labels read the same buckets as the predicate above, so a count can never disagree with its rows.
   const pillCount = (id: string) => {
@@ -987,6 +1020,130 @@ export default function Products({ onBackToDashboard, showToast }: ProductsProps
               )}
             </tbody>
           </table>
+        </div>
+      </div>
+
+      {/* ------------------------------------------------------------------ saved-item demand table: the merchandising read */}
+      {/* A second table on the same screen, summed from the wishlist entries the customer account panel reads. Read-
+          only by design: the console surfaces the demand signal, but the storefront owns the shopper's list, so no
+          control here can add or remove a save. */}
+      <div className={T.card}>
+        <div className="px-4 sm:px-5 pt-4 sm:pt-5 pb-3 flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+          <div className="min-w-0">
+            <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+              <Heart className="w-4 h-4 text-rose-500" /> Saved-Item Demand
+            </h3>
+            <p className="text-[11px] text-slate-500 mt-1 max-w-xl leading-snug">
+              What shoppers have asked to keep, per SKU. A saved-but-out SKU is a restock priority; a heavily-saved SKU
+              now priced above what its savers saw is a price-drop candidate.
+            </p>
+          </div>
+          {/* Headline figures, each counted straight off the entries so the tiles and the table agree. */}
+          {demand && (
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <span className="text-[11px] text-slate-500 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1">
+                <strong className="font-extrabold text-slate-800">{demand.totals.activeSaves}</strong> live saves
+              </span>
+              <span className="text-[11px] text-rose-700 bg-rose-50 border border-rose-200/60 rounded-lg px-2.5 py-1">
+                <strong className="font-extrabold">{demand.totals.restock}</strong> restock priorit{demand.totals.restock === 1 ? 'y' : 'ies'}
+              </span>
+              <span className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200/60 rounded-lg px-2.5 py-1">
+                <strong className="font-extrabold">{demand.totals.priceDrop}</strong> price-drop candidate{demand.totals.priceDrop === 1 ? '' : 's'}
+              </span>
+            </div>
+          )}
+        </div>
+
+        <div className={T.scroll}>
+          <table className={`${T.table} min-w-[860px]`}>
+            <thead className={T.thead}>
+              <tr className={T.headRow}>
+                <th className={T.th}>Product / SKU</th>
+                <th className={T.th}>Times Saved</th>
+                <th className={T.th}>Stock Now</th>
+                <th className={T.th}>Price When Saved → Now</th>
+                <th className={T.th}>Last Save</th>
+                <th className={T.thTrail}>Merchandising Call</th>
+              </tr>
+            </thead>
+            <tbody className={T.tbody}>
+              {!demand ? (
+                <EmptyRow
+                  colSpan={6}
+                  title="No saved-item demand yet."
+                  hint="Nothing in the wishlist resolves to a SKU the catalog still carries."
+                />
+              ) : (
+                demand.rows.map((r) => {
+                  // The stock pill and the merchandising call both come from the derived row, never from a stored flag.
+                  const stock = STOCK_CHIP[r.stockType];
+                  const call = CALL_CHIP[r.call];
+                  return (
+                    <tr key={r.sku} className={T.row}>
+                      <td className={T.td}>
+                        <div className="font-bold text-slate-900 text-xs">{r.name}</div>
+                        <div className="text-[11px] text-slate-500 font-medium mt-0.5">SKU: {r.sku}</div>
+                      </td>
+
+                      {/* times saved is every save this SKU ever carried; the split names where each one landed */}
+                      <td className={T.td}>
+                        <div className="font-extrabold text-slate-900 text-xs">
+                          {r.timesSaved} save{r.timesSaved === 1 ? '' : 's'}
+                        </div>
+                        <div className="text-[11px] text-slate-500 mt-0.5">
+                          {r.activeSaved} held · {r.converted} bought · {r.dropped} dropped
+                        </div>
+                      </td>
+
+                      <td className={T.td}>
+                        <div className="flex items-center gap-2">
+                          <Chip chip={stock.chip} dot={stock.dot}>
+                            {stock.label}
+                          </Chip>
+                          <span className="text-[11px] text-slate-500">{r.stockCount} left</span>
+                        </div>
+                      </td>
+
+                      {/* "price when saved" is the median of the prices the savers saw, compared to the live price */}
+                      <td className={T.td}>
+                        {r.savedPrice === null ? (
+                          <span className="text-[11px] text-slate-400">No priced saves</span>
+                        ) : (
+                          <div>
+                            <div className="text-xs font-semibold text-slate-700">{lkr(r.savedPrice)}</div>
+                            <div className="text-[11px] text-slate-500 mt-0.5">→ {lkr(r.currentPrice)}</div>
+                          </div>
+                        )}
+                        {r.call === 'price-drop' && (
+                          <div className="text-[10px] font-semibold text-amber-600 mt-1">+{lkr(r.priceGap)} above savers</div>
+                        )}
+                      </td>
+
+                      <td className={T.td}>
+                        <span className="text-xs text-slate-600 whitespace-nowrap">{savedOn(r.lastSavedAt)}</span>
+                      </td>
+
+                      <td className={T.tdTrail}>
+                        <Chip chip={call.chip} dot={call.dot}>
+                          {DEMAND_CALL_LABEL[r.call]}
+                        </Chip>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        {/* "N of M" caption counts against the array: resolved SKUs over live catalog rows, off the total entries. */}
+        <div className={T.foot}>
+          <span className={T.footText}>
+            {demand
+              ? `${demand.totals.skusWithDemand} of ${demand.totals.catalogSkus} catalog SKUs carry saved demand · derived from ${demand.totals.saves} wishlist entries`
+              : 'No wishlist entries resolve to a catalog SKU.'}
+          </span>
+          <span className="text-[10px] text-slate-400">Read-only · the storefront owns the shopper's list</span>
         </div>
       </div>
 

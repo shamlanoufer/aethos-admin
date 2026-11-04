@@ -43,6 +43,8 @@ export interface Showcase {
   label: string;
   items: number;
   link?: string;
+  /** Where the slides sit relative to the slot's own image; the studio falls back to 'after the lead banner'. */
+  note?: string;
 }
 
 /** Action bar under a vertical tower: either a targeting-rules filter or a cache-control readout, chosen by `kind`. */
@@ -98,6 +100,10 @@ const M = '750 × 1334 px';
 const DROP_D = 'Drop desktop hero asset here';
 const DROP_M = 'Drop mobile asset here';
 
+// The hero is a carousel like every other rotatable slot, but it ships with no extra slides: the dropped
+// hero image plays alone until the operator appends creatives beneath it, so `items` starts at 0.
+const HERO_ROTATION: Showcase = { label: 'Hero carousel slides', items: 0, note: 'rotate after the hero image' };
+
 // ------------------------------------------------------------------ homepage (reference layout)
 
 // The fixed desktop homepage grid: hero, promo pair, 5-tile category bento (tiles 6 and 7 render compact), package strip, two vertical towers.
@@ -113,6 +119,7 @@ const HOME_DESKTOP: Section[] = [
         size: D,
         drop: DROP_D,
         focal: true,
+        showcase: HERO_ROTATION,
       },
     ],
   },
@@ -215,6 +222,7 @@ const HOME_MOBILE: Section[] = [
         size: M,
         drop: DROP_M,
         tall: true,
+        showcase: HERO_ROTATION,
       },
     ],
   },
@@ -359,6 +367,8 @@ export function bannerSections(cfgs: BannerCfg[], variant: Variant): Section[] {
           drop: i === 0 ? (variant === 'desktop' ? DROP_D : DROP_M) : `Drop ${variant} asset for ${c.title} here`,
           focal: true,
           aspect: size.w / size.h,
+          // Only the band that opens the page is the hero carousel; campaign bands below it stay single-shot.
+          showcase: i === 0 ? HERO_ROTATION : undefined,
         },
       ],
     };

@@ -1,7 +1,7 @@
 // Aethos admin console shell: sidebar, top nav, sticky header + breadcrumb block, and every routed screen.
 // It owns all navigation state; routing between screens is a plain activeNav comparison in the content body.
 // Screens render as children selected by activeNav; names with no mapping fall through to the home dashboard.
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useSyncExternalStore } from 'react';
 import Profile from './Profile';
 import Reports from './Reports';
 import Products from './Products';
@@ -19,8 +19,22 @@ import Loyalty from './Loyalty';
 import Reviews from './Reviews';
 import Shipping from './Shipping';
 import Banners from './Banners';
+import Pages from './Pages';
 import Roles from './Roles';
 import Notifications from './Notifications';
+// The bell reads the same alert store the Notifications screen's Operations Alerts tab reads.
+import {
+  SEVERITY,
+  alertAgo,
+  getAlerts,
+  markAlertRead,
+  markAllAlertsRead,
+  openAlerts,
+  raiseOrderAlert,
+  subscribeAlerts,
+  unreadCount,
+  type OpsAlert,
+} from './alertsData';
 // Local alias: the default export is the Settings screen, and `Settings` is already taken by the sidebar icon.
 import SettingsScreen from './Settings';
 import { gatedNavs, initialFlags } from './settingsData';
@@ -43,6 +57,7 @@ import {
   Star,
   MessageSquare,
   Image as ImageIcon,
+  FileText,
   Truck,
   Bell,
   ShieldCheck,
@@ -71,7 +86,7 @@ interface DashboardProps {
 }
 
 // Sidebar entries that render a dedicated page instead of a toast/overlay.
-const PAGED_NAV: string[] = ['Dashboard', 'Categories', 'Collections', 'Inventory', 'Orders', 'Transactions', 'Refunds', 'Abandoned Carts', 'Users', 'Coupons', 'Packages', 'Loyalty', 'Reviews', 'Shipping', 'Banners', 'Notifications', 'Settings', 'Profile'];
+const PAGED_NAV: string[] = ['Dashboard', 'Categories', 'Collections', 'Inventory', 'Orders', 'Transactions', 'Refunds', 'Abandoned Carts', 'Users', 'Coupons', 'Packages', 'Loyalty', 'Reviews', 'Shipping', 'Banners', 'Pages', 'Notifications', 'Settings', 'Profile'];
 
 /** App shell: sidebar + sticky header + the routed screen for the selected nav item. */
 export default function Dashboard({ onSignOut, initialNav }: DashboardProps) {
@@ -98,6 +113,8 @@ export default function Dashboard({ onSignOut, initialNav }: DashboardProps) {
   const [liveFeedActive, setLiveFeedActive] = useState(true);
   // Order id handed over by the Transactions ledger when an order ref is clicked.
   const [orderFocus, setOrderFocus] = useState<string | null>(null);
+  // An alert id handed to the Notifications screen so it opens its alert tab on that row; cleared once consumed.
+  const [alertsFocus, setAlertsFocus] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   // NO_AVATAR acts as the initials sentinel; any other value is an avatar image path.
   const [currentAvatar, setCurrentAvatar] = useState<string>(() => {
@@ -397,25 +414,38 @@ export default function Dashboard({ onSignOut, initialNav }: DashboardProps) {
     },
   ]);
 
-  // Notifications List
-  const [notifications, setNotifications] = useState([
-    { id: '1', title: 'Low Stock Alert', desc: 'Whisk Stand reached 0 units in stock.', time: '5m ago', read: false },
-    { id: '2', title: 'New Order Received', desc: 'Marcus Vance ordered 2x Apex Fit Pro.', time: '10m ago', read: false },
-    { id: '3', title: 'SLA Milestone Reached', desc: '99.2% on-time dispatch rate achieved this week.', time: '2h ago', read: true },
-    { id: '4', title: 'Weekly Payout Ready', desc: 'LKR 142,850 ready for bank deposit.', time: '1d ago', read: true },
-  ]);
+  // Operations alerts come from the shared store in alertsData: the same array the Operations Alerts tab on the
+  // Notifications screen reads, so acknowledging a row there clears the dot here and vice versa.
+  const alerts = useSyncExternalStore(subscribeAlerts, getAlerts, getAlerts);
+  // The bell previews only what still needs someone; resolved rows stay on the tab for the audit trail.
+  const bellAlerts = openAlerts(alerts).slice(0, 5);
 
   // ------------------------------------------------------------------ handlers: notifications and live-order simulation
   const markAllNotificationsRead = () => {
-    setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
-    showToast('All notifications marked as read.');
+    const n = markAllAlertsRead();
+    showToast(n > 0 ? `${n} alert${n === 1 ? '' : 's'} marked as read.` : 'Every alert was already read.');
+  };
+
+  /**
+   * Jump from a bell row to the screen that owns the alert. The queue's nav names are the sidebar names, so this
+   * needs no mapping; an order reference additionally seeds the focus id the Orders screen consumes.
+   */
+  const openAlertTarget = (a: OpsAlert) => {
+    markAlertRead(a.id);
+    setNotificationsOpen(false);
+    // Each nav name is a sidebar entry, so the jump needs no mapping. An order reference additionally seeds the
+    // focus id the Orders screen consumes, and a Notifications alert hands over its id to open on that row.
+    if (a.nav === 'Orders' && a.refId) setOrderFocus(a.refId);
+    if (a.nav === 'Notifications') setAlertsFocus(a.id);
+    setActiveNav(a.nav);
   };
 
   // Simulate incoming live order
   const handleSimulateNewOrder = () => {
     const randomOrderNum = Math.floor(1000 + Math.random() * 9000);
+    const id = `ORD-${randomOrderNum}`;
     const newOrd = {
-      id: `ORD-${randomOrderNum}`,
+      id,
       initials: 'JL',
       avatarBg: 'bg-emerald-100 text-emerald-800',
       customer: 'Jessica Liu',
@@ -428,7 +458,10 @@ export default function Dashboard({ onSignOut, initialNav }: DashboardProps) {
       shipping: 'Express Priority',
     };
     setOrders((prev) => [newOrd, ...prev.slice(0, 5)]);
-    showToast(`New live order #ORD-${randomOrderNum} received!`);
+    // The order also enters the shared alert queue, which is what lights the bell: the same alert the
+    // Notifications tab lists, and its dedupe key is the order id, so repeat clicks cannot stack.
+    raiseOrderAlert({ id: `#${id}`, customer: newOrd.customer, product: newOrd.product, amount: newOrd.amount });
+    showToast(`New live order #${id} received · flagged in the alert queue.`);
   };
 
   // ------------------------------------------------------------------ derived: global search filters and the stock-adjust round trip
@@ -506,6 +539,7 @@ export default function Dashboard({ onSignOut, initialNav }: DashboardProps) {
       title: 'OPERATIONS',
       items: [
         { name: 'Banners', icon: ImageIcon },
+        { name: 'Pages', icon: FileText },
         { name: 'Shipping', icon: Truck },
         { name: 'Notifications', icon: Bell },
       ],
@@ -782,46 +816,72 @@ export default function Dashboard({ onSignOut, initialNav }: DashboardProps) {
             <div className="relative">
               <button
                 onClick={() => setNotificationsOpen(!notificationsOpen)}
-                title="Notifications"
+                title={`${unreadCount(alerts)} unread operation${
+                  unreadCount(alerts) === 1 ? '' : 's'
+                } need attention`}
                 className="relative p-2 rounded-lg text-slate-500 hover:bg-slate-100 transition-colors cursor-pointer"
               >
                 <Bell className="w-4 h-4" />
-                {notifications.some((n) => !n.read) && (
+                {unreadCount(alerts) > 0 && (
                   <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-amber-500 border-2 border-white" />
                 )}
               </button>
 
               {notificationsOpen && (
-                <div className="absolute right-0 mt-2 w-80 bg-white rounded-xl shadow-2xl border border-slate-200 p-4 z-50 text-xs">
+                <div className="absolute right-0 mt-2 w-96 bg-white rounded-xl shadow-2xl border border-slate-200 p-4 z-50 text-xs">
                   <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-                    <span className="font-bold text-slate-900 text-sm">Notifications</span>
+                    <span className="font-bold text-slate-900 text-sm">
+                      Operations Alerts
+                      {openAlerts(alerts).length > 0 && (
+                        <span className="ml-1.5 text-[10px] font-semibold text-slate-400">
+                          {openAlerts(alerts).length} open
+                        </span>
+                      )}
+                    </span>
                     <button
                       onClick={markAllNotificationsRead}
-                      className="text-blue-600 hover:underline text-[11px] font-semibold cursor-pointer"
+                      disabled={unreadCount(alerts) === 0}
+                      title={unreadCount(alerts) === 0 ? 'Every alert in the queue is already read' : 'Mark every open alert as read'}
+                      className="text-blue-600 hover:underline disabled:opacity-40 disabled:cursor-not-allowed text-[11px] font-semibold cursor-pointer"
                     >
                       Mark all as read
                     </button>
                   </div>
                   <div className="divide-y divide-slate-100 max-h-64 overflow-y-auto my-1">
-                    {notifications.map((n) => (
-                      <div key={n.id} className={`py-2.5 ${n.read ? 'opacity-70' : ''}`}>
-                        <div className="flex items-center justify-between font-semibold text-slate-800">
-                          <span>{n.title}</span>
-                          <span className="text-[10px] text-slate-400 font-normal">{n.time}</span>
-                        </div>
-                        <p className="text-[11px] text-slate-500 mt-0.5">{n.desc}</p>
-                      </div>
-                    ))}
+                    {bellAlerts.length === 0 ? (
+                      <p className="py-6 text-center text-[11px] text-slate-500">
+                        Nothing is open. Every alert in the queue has been resolved.
+                      </p>
+                    ) : (
+                      bellAlerts.map((a) => (
+                        <button
+                          key={a.id}
+                          onClick={() => openAlertTarget(a)}
+                          title={`Open the ${a.nav} screen to work on ${a.refLabel}`}
+                          className={`w-full text-left py-2.5 cursor-pointer group ${a.read ? 'opacity-70' : ''}`}
+                        >
+                          <div className="flex items-start justify-between gap-2 font-semibold text-slate-800">
+                            <span className="flex items-start gap-1.5 min-w-0">
+                              <span className={`mt-1 w-1.5 h-1.5 rounded-full shrink-0 ${SEVERITY[a.severity].dot}`} />
+                              <span className="group-hover:text-[#094777]">{a.title}</span>
+                            </span>
+                            <span className="text-[10px] text-slate-400 font-normal shrink-0">{alertAgo(a.firedMinAgo)}</span>
+                          </div>
+                          <p className="text-[11px] text-slate-500 mt-0.5 ml-3 line-clamp-2">{a.detail}</p>
+                        </button>
+                      ))
+                    )}
                   </div>
                   <button
                     onClick={() => {
-                      // The bell popover is a preview; the full triage queue lives on the Notifications screen.
+                      // The bell previews five rows; the full queue, its filters and the trace live on the Notifications screen.
                       setNotificationsOpen(false);
+                      setAlertsFocus(null);
                       setActiveNav('Notifications');
                     }}
                     className="w-full mt-2 py-1.5 text-center text-[#094777] hover:bg-[#094777]/5 rounded-lg font-semibold cursor-pointer"
                   >
-                    View all inquiries &amp; logs
+                    View the full alert queue, inquiries &amp; logs
                   </button>
                 </div>
               )}
@@ -1002,6 +1062,8 @@ export default function Dashboard({ onSignOut, initialNav }: DashboardProps) {
             <Shipping showToast={showToast} onOpenOrders={() => setActiveNav('Orders')} />
           ) : activeNav === 'Banners' ? (
             <Banners showToast={showToast} />
+          ) : activeNav === 'Pages' ? (
+            <Pages showToast={showToast} />
           ) : activeNav === 'Roles & Permissions' ? (
             <Roles showToast={showToast} />
           ) : activeNav === 'Notifications' ? (
@@ -1015,6 +1077,14 @@ export default function Dashboard({ onSignOut, initialNav }: DashboardProps) {
               onOpenUsers={() => setActiveNav('Users')}
               onOpenInventory={() => setActiveNav('Inventory')}
               onOpenShipping={() => setActiveNav('Shipping')}
+              // Bell hand-off: the id of the alert the operator clicked, consumed once the tab opens it.
+              focusAlert={alertsFocus}
+              onFocusAlertHandled={() => setAlertsFocus(null)}
+              // An alert row that names an order jumps here, reusing the same order-focus channel as the ledger.
+              onOpenNav={(nav, id) => {
+                if (nav === 'Orders' && id) setOrderFocus(id);
+                setActiveNav(nav);
+              }}
             />
           ) : (
             <>

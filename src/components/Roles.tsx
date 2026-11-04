@@ -666,7 +666,6 @@ function EditStaffModal({
   const [tier, setTier] = useState(s.tier);
   const [status, setStatus] = useState<StaffStatus>(s.status);
   const [permissions, setPermissions] = useState<string[]>(s.permissions);
-  const [touched, setTouched] = useState(false);
 
   const ceiling = tierOf(tier).ceiling;
   // Required-field and uniqueness checks run on submit; the same email already on this row is fine.
@@ -679,6 +678,11 @@ function EditStaffModal({
     badge: !badge.trim() ? 'Badge ID is required.' : '',
   };
   const valid = !errors.name && !errors.email && !errors.username && !errors.phone && !errors.badge;
+  // Save is dead until the record is clean, so the first unmet rule rides on the button as its reason.
+  const blocker = errors.name || errors.email || errors.username || errors.phone || errors.badge;
+  // A rule about text the operator actually typed shows under that field. Rules about empty fields stay on the
+  // button instead of lighting up five untouched inputs the moment the modal opens.
+  const shown = (msg: string, value: string) => (msg !== '' && value.trim() !== '' ? msg : '');
   // Privileges above the selected tier's ceiling are locked off, so a downgrade cannot keep a stale grant.
   const granted = permissions.filter((k) => ceiling.includes(k));
   const allGranted = granted.length === ceiling.length && ceiling.length > 0;
@@ -686,7 +690,6 @@ function EditStaffModal({
   const togglePerm = (key: string) => setPermissions((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]));
 
   const submit = () => {
-    setTouched(true);
     if (!valid) return;
     onSave(
       {
@@ -716,13 +719,13 @@ function EditStaffModal({
     >
       <div className="space-y-4">
         <FormSection title="Account">
-          <FormField label="Full Legal Name" required error={touched ? errors.name : ''}>
+          <FormField label="Full Legal Name" required error={shown(errors.name, name)}>
             <input value={name} onChange={(e) => setName(e.target.value)} className={`${T.input} pl-3`} placeholder="e.g. Alexander Vance" />
           </FormField>
-          <FormField label="Email Address" required error={touched ? errors.email : ''}>
+          <FormField label="Email Address" required error={shown(errors.email, email)}>
             <input value={email} onChange={(e) => setEmail(e.target.value)} className={`${T.input} pl-3`} placeholder="name@aethos.retail" />
           </FormField>
-          <FormField label="Username" required error={touched ? errors.username : ''}>
+          <FormField label="Username" required error={shown(errors.username, username)}>
             <input value={username} onChange={(e) => setUsername(e.target.value)} className={`${T.input} pl-3`} />
           </FormField>
           <FormField label="Password (leave blank to keep)">
@@ -754,10 +757,10 @@ function EditStaffModal({
               ))}
             </select>
           </FormField>
-          <FormField label="Phone Number" required error={touched ? errors.phone : ''}>
+          <FormField label="Phone Number" required error={shown(errors.phone, phone)}>
             <input value={phone} onChange={(e) => setPhone(e.target.value)} className={`${T.input} pl-3`} placeholder="+1 (212) 555-0193" />
           </FormField>
-          <FormField label="Badge ID" required error={touched ? errors.badge : ''}>
+          <FormField label="Badge ID" required error={shown(errors.badge, badge)}>
             <input value={badge} onChange={(e) => setBadge(e.target.value)} className={`${T.input} pl-3 font-mono`} placeholder="ETH-8820" />
           </FormField>
           <FormField label="Assigned Store" hint={store === UNASSIGNED ? 'Counted in the unassigned roster tile.' : undefined}>
@@ -835,10 +838,15 @@ function EditStaffModal({
         </FormSection>
       </div>
 
-      {/* Badge and store are editable now, so the footer reports the immutable identity instead. */}
-      <ModalFoot note={`${s.id} · last active ${staffStamp(s.lastActive)}`}>
+      {/* Badge and store are editable now, so the footer reports the immutable identity unless a rule blocks it. */}
+      <ModalFoot note={blocker || `${s.id} · last active ${staffStamp(s.lastActive)}`}>
         <CancelButton onClick={onCancel} />
-        <button onClick={submit} disabled={!valid} className={`${T.solidBtn} disabled:opacity-50 disabled:cursor-not-allowed`}>
+        <button
+          onClick={submit}
+          disabled={!!blocker}
+          title={blocker || 'Write this record to the roster and the audit log'}
+          className={`${T.solidBtn} disabled:opacity-50 disabled:cursor-not-allowed`}
+        >
           <Check className="w-3.5 h-3.5" />
           Save Updates
         </button>

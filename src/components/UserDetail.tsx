@@ -56,6 +56,7 @@ import {
   refundRate,
   tokenFor,
 } from './usersData';
+import { savedItemsForUser, savedOn } from './wishlistData';
 
 // ------------------------------------------------------------------ props and shared formatters
 
@@ -229,6 +230,8 @@ export default function UserDetail({ showToast, user, nextId, isDuplicate, onCan
   const active = isNew ? newActive : user!.status !== 'suspended';
   const tierMeta = TIER_META[tier];
   const events = user ? auditFor(user, order) : [];
+  // Saved items are read straight off the shared wishlist model; the console mirrors them and writes none of them.
+  const savedItems = user ? savedItemsForUser(user.id) : [];
   const visibleEvents = logQuery.trim()
     ? events.filter((e) => `${e.title} ${e.body} ${e.auditId ?? ''}`.toLowerCase().includes(logQuery.trim().toLowerCase()))
     : events;
@@ -794,6 +797,32 @@ export default function UserDetail({ showToast, user, nextId, isDuplicate, onCan
               View Order Details
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
+          </div>
+
+          {/* Saved items: what this shopper has asked to keep, mirrored read-only off the shared wishlist model. */}
+          <div className="mt-4 rounded-xl bg-slate-50 border border-slate-200/70 px-4 py-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-bold text-slate-900">Saved Items</p>
+              <span className={`text-[9px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded ${savedItems.length ? 'bg-[#094777]/10 text-[#094777]' : 'bg-slate-200/70 text-slate-500'}`}>
+                {savedItems.length} saved
+              </span>
+            </div>
+            {savedItems.length === 0 ? (
+              <p className="text-[11px] text-slate-500 mt-1.5 leading-relaxed">This shopper has nothing saved on their wishlist right now.</p>
+            ) : (
+              <ul className="mt-2.5 space-y-1.5">
+                {savedItems.map((e) => (
+                  <li key={e.id} className="flex items-center justify-between gap-3 text-[11px]">
+                    <span className="text-slate-700 min-w-0 truncate" title={e.productTitle}>{e.productTitle}</span>
+                    <span className="text-slate-400 shrink-0 whitespace-nowrap">Saved {savedOn(e.savedAt)}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <p className="flex items-start gap-1.5 text-[10px] text-slate-400 mt-3 leading-snug">
+              <Lock className="w-3 h-3 mt-0.5 shrink-0" />
+              Mirrored from the shopper's own storefront wishlist. The console reads this demand but adds and removes none of it - only the customer edits their saved items.
+            </p>
           </div>
         </>
       )}

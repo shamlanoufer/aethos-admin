@@ -990,17 +990,29 @@ function SlotBody(props: SectionProps & { slot: Slot; tall?: boolean; compact?: 
       {(slot.showcase || slot.tiles) && (
         <div className="space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <span className={microLabel}>{`${slot.showcase?.label ?? 'Advertisement rotation'} · after the lead banner`}</span>
+            <span className={microLabel}>{`${slot.showcase?.label ?? 'Advertisement rotation'} · ${slot.showcase?.note ?? 'after the lead banner'}`}</span>
             <div className="flex items-center gap-3">
               <div className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white pl-2.5 pr-1 py-1">
                 <span className="text-[9px] font-bold uppercase tracking-wider text-slate-400">Slides</span>
-                <button onClick={() => props.onSlideCount(slot, total - 1)} disabled={total <= 1} className={stepBtn} aria-label="One slide fewer">
+                <button
+                  onClick={() => props.onSlideCount(slot, total - 1)}
+                  disabled={total <= 1}
+                  title={total <= 1 ? 'A rotation cannot drop below one slide' : 'One slide fewer'}
+                  className={stepBtn}
+                  aria-label="One slide fewer"
+                >
                   −
                 </button>
                 <span className="w-6 text-center text-[12px] font-bold tabular-nums" style={{ color: ink }}>
                   {fmtInt(total)}
                 </span>
-                <button onClick={() => props.onSlideCount(slot, total + 1)} disabled={total >= MAX_SLIDES} className={stepBtn} aria-label="One slide more">
+                <button
+                  onClick={() => props.onSlideCount(slot, total + 1)}
+                  disabled={total >= MAX_SLIDES}
+                  title={total >= MAX_SLIDES ? `${fmtInt(MAX_SLIDES)} slides is the per-rotation ceiling` : 'One slide more'}
+                  className={stepBtn}
+                  aria-label="One slide more"
+                >
                   +
                 </button>
               </div>
@@ -1361,10 +1373,6 @@ function PhonePreview({
             ))}
           </div>
         )}
-        <span className="absolute top-2 left-2 px-1.5 py-0.5 rounded bg-black/55 text-white text-[7px] font-bold uppercase tracking-wider">
-          {slot?.title ?? 'Banner'}
-          {list.length > 1 ? ` · ${list.length} slides` : ''}
-        </span>
       </div>
     );
   };
@@ -1644,18 +1652,9 @@ function StorefrontPreview({
             </button>
           </>
         )}
-        {asset || !slot ? (
-          asset ? (
-            <span className="absolute top-3 left-3 px-2 py-1 rounded-md bg-black/55 text-white text-[9px] font-bold uppercase tracking-wider">
-              {draft[assetKey(page.key, slot!.key, 'desktop')] ? 'Queued' : 'Live'} · {slot!.title}
-              {list.length > 1 ? ` · ${list.length} slides` : ''}
-            </span>
-          ) : null
-        ) : slides.length ? (
-          <span className="absolute top-3 left-3 px-2 py-1 rounded-md bg-amber-100/95 text-[#8a5a00] text-[9px] font-bold uppercase tracking-wider">
-            Ad slides only · {slot.title} · {list.length} slide{list.length === 1 ? '' : 's'}
-          </span>
-        ) : (
+        {/* The storefront mock reads as the live site: no slot name stamped over delivered creative. A frame
+            with nothing bound to it still shows the placeholder so an empty slot is not mistaken for a design. */}
+        {!slot || asset || slides.length ? null : (
           <span className="absolute inset-0 flex flex-col items-center justify-center gap-1 bg-white/75 px-3 text-center">
             <span className="text-[10px] font-bold uppercase tracking-wider text-[#8a5a00]">{slot.title}</span>
             <span className="text-[10px] text-slate-500">{slot.size} · no asset bound</span>
@@ -1864,9 +1863,6 @@ function ListingBody({
               </div>
             </>
           )}
-          <span className="absolute top-3 left-3 px-2 py-1 rounded-md bg-black/55 text-white text-[9px] font-bold uppercase tracking-wider">
-            {slot.title} · {slot.size}
-          </span>
         </div>
       </section>
     );

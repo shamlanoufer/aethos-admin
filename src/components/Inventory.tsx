@@ -53,6 +53,8 @@ import {
 } from './inventoryData';
 import { CheckRow, EmptyRow, Pager, PerPage, T } from './ui';
 import { OPERATOR } from './operator';
+// Stock writes feed the shared alert queue the header bell and the Notifications tab both read.
+import { reportStockChange } from './alertsData';
 
 // ------------------------------------------------------------------ props, local record types and page sizes
 
@@ -276,6 +278,9 @@ export default function Inventory({ showToast }: Props) {
 
     // Rows are swapped by id, so the table, the filter counts and the form all read the new figure next render.
     setSkus((list) => list.map((s) => (s.id === before.id ? next : s)));
+    // The same figure feeds the operations alert queue the header bell reads: emptying a SKU, dipping under the
+    // margin or growing a damaged hold raises a row, and a restock back over the margin closes the live one.
+    reportStockChange(before, next);
     setTotals((t) => ({
       units: t.units + unitDelta,
       damaged: t.damaged + damagedDelta,
