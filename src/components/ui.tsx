@@ -2,7 +2,7 @@
 // pills, cards, KPI tiles, filter atoms, pagination, modal shells and table-state rows.
 // Nearly every screen imports this module (Orders, Transactions, Refunds, Shipping, Users,
 // Coupons, Packages, Loyalty, Reviews, Inventory, Banners) so padding, type scale and focus rings stay identical.
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, Camera, Check, ChevronLeft, ChevronRight, Clock, X } from 'lucide-react';
 
 // ------------------------------------------------------------------ design tokens
@@ -310,6 +310,31 @@ export function Chip({ chip, dot, children }: { chip: string; dot?: string; chil
 
 // ------------------------------------------------------------------ popovers
 
+/**
+ * Dismissal for any click-opened panel: attach the returned ref to the wrapper that holds both the
+ * trigger and the panel, then a pointerdown landing outside it — or Escape — calls `onDismiss`.
+ * Listening on the wrapper rather than the panel keeps the trigger's own click out of the way.
+ */
+export function useDismiss(open: boolean, onDismiss: () => void) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const onPointer = (e: PointerEvent) => {
+      if (!ref.current?.contains(e.target as Node)) onDismiss();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onDismiss();
+    };
+    document.addEventListener('pointerdown', onPointer, true);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', onPointer, true);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open, onDismiss]);
+  return ref;
+}
+
 /** Right-aligned drop panel under a ghost button: the parent owns the open state (`open`/`onToggle`) and the panel is absolutely positioned (z-30) off a relative wrapper rather than a portal. */
 export function Popover({
   button,
@@ -326,8 +351,10 @@ export function Popover({
   open: boolean;
   onToggle: () => void;
 }) {
+  // The hook only listens while open, so toggling here can only ever close the panel.
+  const ref = useDismiss(open, onToggle);
   return (
-    <div className="relative">
+    <div ref={ref} className="relative">
       <button onClick={onToggle} className={T.ghostBtn}>
         {button}
       </button>

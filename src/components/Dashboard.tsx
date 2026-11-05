@@ -28,11 +28,9 @@ import {
   alertAgo,
   getAlerts,
   markAlertRead,
-  markAllAlertsRead,
   openAlerts,
   raiseOrderAlert,
   subscribeAlerts,
-  unreadCount,
   type OpsAlert,
 } from './alertsData';
 // Local alias: the default export is the Settings screen, and `Settings` is already taken by the sidebar icon.
@@ -40,7 +38,7 @@ import SettingsScreen from './Settings';
 import { gatedNavs, initialFlags } from './settingsData';
 import { NO_AVATAR, OPERATOR } from './operator';
 import { CrumbsBar, CrumbsProvider } from './Crumbs';
-import { T } from './ui';
+import { T, useDismiss } from './ui';
 import {
   LayoutDashboard,
   BarChart2,
@@ -419,11 +417,30 @@ export default function Dashboard({ onSignOut, initialNav }: DashboardProps) {
   const alerts = useSyncExternalStore(subscribeAlerts, getAlerts, getAlerts);
   // The bell previews only what still needs someone; resolved rows stay on the tab for the audit trail.
   const bellAlerts = openAlerts(alerts).slice(0, 5);
+  /** Rows the operator cleared from this bell. Clearing is a preview-only dismissal — the queue still holds them open. */
+  const [bellCleared, setBellCleared] = useState<string[]>([]);
+  const bellVisible = bellAlerts.filter((a) => !bellCleared.includes(a.id));
+  const bellClearedRows = openAlerts(alerts).filter((a) => bellCleared.includes(a.id));
+  const bellUnread = bellVisible.filter((a) => !a.read).length;
+  // Both header panels dismiss on a pointerdown outside them and on Escape.
+  const bellRef = useDismiss(notificationsOpen, () => setNotificationsOpen(false));
+  const profileRef = useDismiss(profileDropdownOpen, () => setProfileDropdownOpen(false));
 
   // ------------------------------------------------------------------ handlers: notifications and live-order simulation
-  const markAllNotificationsRead = () => {
-    const n = markAllAlertsRead();
-    showToast(n > 0 ? `${n} alert${n === 1 ? '' : 's'} marked as read.` : 'Every alert was already read.');
+  const clearBellAlert = (a: OpsAlert) => {
+    setBellCleared((ids) => (ids.includes(a.id) ? ids : [...ids, a.id]));
+    showToast(`Cleared from the bell — ${a.refLabel} stays open on Notifications › Operations Alerts.`);
+  };
+
+  const restoreBellAlerts = () => {
+    showToast(bellClearedRows.length === 0 ? 'Nothing was cleared from this bell.' : `${bellClearedRows.length} row${bellClearedRows.length === 1 ? '' : 's'} back in the bell.`);
+    setBellCleared([]);
+  };
+
+  const markBellRead = () => {
+    const rows = bellVisible.filter((a) => !a.read);
+    rows.forEach((a) => markAlertRead(a.id));
+    showToast(rows.length === 0 ? 'Every alert shown in this bell was already read.' : `${rows.length} alert${rows.length === 1 ? '' : 's'} marked as read.`);
   };
 
   /**
@@ -813,16 +830,18 @@ export default function Dashboard({ onSignOut, initialNav }: DashboardProps) {
             </button>
 
             {/* Notification Bell with Dropdown */}
-            <div className="relative">
+            <div ref={bellRef} className="relative">
               <button
                 onClick={() => setNotificationsOpen(!notificationsOpen)}
-                title={`${unreadCount(alerts)} unread operation${
-                  unreadCount(alerts) === 1 ? '' : 's'
-                } need attention`}
+                title={
+                  bellUnread === 0
+                    ? 'No unread operation in this bell'
+                    : `${bellUnread} unread operation${bellUnread === 1 ? '' : 's'} need attention`
+                }
                 className="relative p-2 rounded-lg text-slate-500 hover:bg-slate-100 transition-colors cursor-pointer"
               >
                 <Bell className="w-4 h-4" />
-                {unreadCount(alerts) > 0 && (
+                {bellUnread > 0 && (
                   <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-amber-500 border-2 border-white" />
                 )}
               </button>
@@ -835,43 +854,64 @@ export default function Dashboard({ onSignOut, initialNav }: DashboardProps) {
                       {openAlerts(alerts).length > 0 && (
                         <span className="ml-1.5 text-[10px] font-semibold text-slate-400">
                           {openAlerts(alerts).length} open
+                          {bellClearedRows.length > 0 && ` · ${bellClearedRows.length} cleared from this bell`}
                         </span>
                       )}
                     </span>
                     <button
-                      onClick={markAllNotificationsRead}
-                      disabled={unreadCount(alerts) === 0}
-                      title={unreadCount(alerts) === 0 ? 'Every alert in the queue is already read' : 'Mark every open alert as read'}
+                      onClick={markBellRead}
+                      disabled={bellUnread === 0}
+                      title={bellUnread === 0 ? 'Every alert shown here is already read' : 'Mark every alert shown in this bell as read'}
                       className="text-blue-600 hover:underline disabled:opacity-40 disabled:cursor-not-allowed text-[11px] font-semibold cursor-pointer"
                     >
                       Mark all as read
                     </button>
                   </div>
                   <div className="divide-y divide-slate-100 max-h-64 overflow-y-auto my-1">
-                    {bellAlerts.length === 0 ? (
+                    {bellVisible.length === 0 ? (
                       <p className="py-6 text-center text-[11px] text-slate-500">
-                        Nothing is open. Every alert in the queue has been resolved.
+                        {bellClearedRows.length > 0
+                          ? `Nothing left in this bell — ${bellClearedRows.length} row${bellClearedRows.length === 1 ? '' : 's'} cleared below are still open on the queue.`
+                          : 'Nothing is open. Every alert in the queue has been resolved.'}
                       </p>
                     ) : (
-                      bellAlerts.map((a) => (
-                        <button
-                          key={a.id}
-                          onClick={() => openAlertTarget(a)}
-                          title={`Open the ${a.nav} screen to work on ${a.refLabel}`}
-                          className={`w-full text-left py-2.5 cursor-pointer group ${a.read ? 'opacity-70' : ''}`}
-                        >
-                          <div className="flex items-start justify-between gap-2 font-semibold text-slate-800">
-                            <span className="flex items-start gap-1.5 min-w-0">
-                              <span className={`mt-1 w-1.5 h-1.5 rounded-full shrink-0 ${SEVERITY[a.severity].dot}`} />
-                              <span className="group-hover:text-[#094777]">{a.title}</span>
-                            </span>
-                            <span className="text-[10px] text-slate-400 font-normal shrink-0">{alertAgo(a.firedMinAgo)}</span>
-                          </div>
-                          <p className="text-[11px] text-slate-500 mt-0.5 ml-3 line-clamp-2">{a.detail}</p>
-                        </button>
+                      bellVisible.map((a) => (
+                        <div key={a.id} className={`flex items-start gap-1 py-2.5 group ${a.read ? 'opacity-70' : ''}`}>
+                          <button
+                            onClick={() => openAlertTarget(a)}
+                            title={`Open the ${a.nav} screen to work on ${a.refLabel}`}
+                            className="flex-1 min-w-0 text-left cursor-pointer"
+                          >
+                            <div className="flex items-start justify-between gap-2 font-semibold text-slate-800">
+                              <span className="flex items-start gap-1.5 min-w-0">
+                                <span className={`mt-1 w-1.5 h-1.5 rounded-full shrink-0 ${SEVERITY[a.severity].dot}`} />
+                                <span className="group-hover:text-[#094777]">{a.title}</span>
+                              </span>
+                              <span className="text-[10px] text-slate-400 font-normal shrink-0">{alertAgo(a.firedMinAgo)}</span>
+                            </div>
+                            <p className="text-[11px] text-slate-500 mt-0.5 ml-3 line-clamp-2">{a.detail}</p>
+                          </button>
+                          <button
+                            onClick={() => clearBellAlert(a)}
+                            title="Clear this from the bell. The alert stays open on Notifications › Operations Alerts."
+                            aria-label={`Clear ${a.title} from the bell`}
+                            className="shrink-0 self-center p-1.5 rounded-lg text-slate-300 hover:text-slate-600 hover:bg-slate-100 cursor-pointer transition-colors"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       ))
                     )}
                   </div>
+                  {bellClearedRows.length > 0 && (
+                    <button
+                      onClick={restoreBellAlerts}
+                      title="Put the rows you cleared back into this bell. Nothing was changed on the queue."
+                      className="w-full mb-1 py-1 text-center text-[11px] font-semibold text-slate-500 hover:text-[#094777] hover:bg-slate-50 rounded-lg cursor-pointer"
+                    >
+                      Restore {bellClearedRows.length} cleared row{bellClearedRows.length === 1 ? '' : 's'}
+                    </button>
+                  )}
                   <button
                     onClick={() => {
                       // The bell previews five rows; the full queue, its filters and the trace live on the Notifications screen.
@@ -888,7 +928,7 @@ export default function Dashboard({ onSignOut, initialNav }: DashboardProps) {
             </div>
 
             {/* Profile Dropdown */}
-            <div className="relative">
+            <div ref={profileRef} className="relative">
               <div className="flex items-center gap-1 pl-2 sm:pl-3 border-l border-slate-200">
                 <button
                   type="button"
